@@ -11,7 +11,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
-assert next(p["version"] for p in lock["package"] if p["name"] == "antigravity-bypass-russia") == version, "Manifest and lockfile versions differ"
+assert next(p["version"] for p in lock["package"] if p["name"] == "ultimate-antigravity-patcher") == version, "Manifest and lockfile versions differ"
 assert (root / "docs" / "releases" / f"v{version}.md").is_file(), "Release notes are missing"
 if os.environ.get("GITHUB_REF_TYPE") == "tag":
     assert os.environ["GITHUB_REF_NAME"] == f"v{version}", "Tag and package version differ"
@@ -23,9 +23,11 @@ def run(*args):
 
 
 result = run("--version")
-assert result.returncode == 0 and result.stdout.strip() == f"antigravity-bypass-russia v{version}", result
+assert result.returncode == 0 and result.stdout.strip() == f"ultimate-antigravity-patcher v{version}", result
 result = run("--help")
-assert result.returncode == 0 and all(word in result.stdout for word in ["unlock", "rollback", "diagnostics", "report"]), result
+assert result.returncode == 0 and all(word in result.stdout for word in
+                                       ["unlock", "rollback", "diagnostics", "report", "pi-mode",
+                                        "pi-mode-off", "patches"]), result
 for args in [("invalid-command",), ("status", "extra"), ("report", ".", "extra")]:
     result = run(*args)
     assert result.returncode == 2, result
@@ -33,8 +35,9 @@ result = run("status")
 assert result.returncode == 0, result
 plain = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
 rows = [line for line in plain.splitlines() if line]
-assert len(rows) == 9 and all(len(line) == 69 for line in rows), plain
-assert all(label in plain for label in ["Обход:", "Antigravity:", "Antigravity IDE:", "Antigravity CLI:", "Модель (журнал):"]), plain
+# Строка на каждый отслеживаемый компонент: обход, ядро, IDE, CLI, Pi-режим, модель.
+assert len(rows) == 10 and all(len(line) == 69 for line in rows), plain
+assert all(label in plain for label in ["Обход:", "Antigravity:", "Antigravity IDE:", "Antigravity CLI:", "Pi-режим агента:", "Модель (журнал):"]), plain
 print(f"PASS: release {version}, help, argument errors, status and frame alignment")
 
 # Saving evidence must work even on a runner with no installation, service or working Internet.
@@ -44,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="ag diagnostics ") as temporary:
     result = subprocess.run([str(binary), "report", str(destination)], capture_output=True,
                             encoding="utf-8", timeout=60)
     assert result.returncode == 0, result
-    reports = list(destination.glob("antigravity-diagnostics-*.json"))
+    reports = list(destination.glob("ultimate-antigravity-patcher-diagnostics-*.json"))
     assert len(reports) == 1, reports
     output_lines = result.stdout.splitlines()
     saved_line = next(i for i, line in enumerate(output_lines) if line.strip() == "Диагностика сохранена:")

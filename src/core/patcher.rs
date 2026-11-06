@@ -45,6 +45,7 @@ pub fn operation_guard() -> MutexGuard<'static, ()> {
     OPERATIONS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[derive(Debug)]
 pub(crate) struct Plan {
     pub data: Vec<u8>,
     pub changes: usize,
@@ -447,7 +448,19 @@ fn state_for_data(data: &[u8], kind: TargetKind) -> BinaryState {
     }
 }
 
-fn ensure_file_closed(path: &Path) -> Result<(), String> {
+/// План патча региона по произвольным байтам: нужен экрану выбора, чтобы
+/// пересобрать файл из исходного эталона вместе с директивами обвязки.
+pub(crate) fn plan_region(data: &[u8], kind: TargetKind) -> Result<Plan, String> {
+    plan(data, kind)
+}
+
+/// Истинно, когда гейт региона уже пропатчен: откат Pi-режима пересобирает его
+/// из исходного эталона, чтобы не выключить обход региона.
+pub(crate) fn region_gate_is_patched(data: &[u8], kind: TargetKind) -> bool {
+    state_for_data(data, kind) == BinaryState::Patched
+}
+
+pub(crate) fn ensure_file_closed(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         let holders = crate::system::file_lock::holders(&[path.to_path_buf()])?;
@@ -462,7 +475,7 @@ fn ensure_file_closed(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_not_symlink(path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_not_symlink(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if metadata.file_type().is_symlink() {
         return Err(format!(
@@ -474,7 +487,7 @@ fn ensure_not_symlink(path: &Path) -> Result<(), String> {
 }
 
 /// Signing is done on a temporary copy, before backup metadata and replacement.
-fn prepare_for_write(path: &Path, data: Vec<u8>, kind: TargetKind) -> Result<Vec<u8>, String> {
+pub(crate) fn prepare_for_write(path: &Path, data: Vec<u8>, kind: TargetKind) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "macos")]
     if matches!(kind, TargetKind::LanguageServer | TargetKind::AgyCli) {
         use std::io::Write;

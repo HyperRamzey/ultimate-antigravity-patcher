@@ -1,4 +1,4 @@
-pub const NRPT_TAG: &str = "ANTIGRAVITY-BYPASS-RUSSIA";
+pub const NRPT_TAG: &str = "ULTIMATE ANTIGRAVITY PATCHER";
 
 /// Studio/Gemini canaries. Their substitution results must be checked separately
 /// from Cloud Code: a provider can support one family and pass the other through.

@@ -1,9 +1,9 @@
 #!/bin/bash
-# Antigravity Bypass Russia: Automated One-Line Installer for Linux and macOS.
-# Usage: curl -fsSL https://raw.githubusercontent.com/vezlin1/antigravity-bypass-russia/main/scripts/install.sh | bash
+# Ultimate Antigravity Patcher: Automated One-Line Installer for Linux and macOS.
+# Usage: curl -fsSL https://raw.githubusercontent.com/HyperRamzey/ultimate-antigravity-patcher/main/scripts/install.sh | bash
 set -euo pipefail
 
-REPO="vezlin1/antigravity-bypass-russia"
+REPO="HyperRamzey/ultimate-antigravity-patcher"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -11,8 +11,8 @@ ARCH="$(uname -m)"
 case "$OS" in
   Linux)
     case "$ARCH" in
-      x86_64) BIN_NAME="antigravity-bypass-russia-linux-x64" ;;
-      aarch64|arm64) BIN_NAME="antigravity-bypass-russia-linux-arm64" ;;
+      x86_64) BIN_NAME="ultimate-antigravity-patcher-linux-x64" ;;
+      aarch64|arm64) BIN_NAME="ultimate-antigravity-patcher-linux-arm64" ;;
       *)
         printf 'Error: Unsupported Linux architecture: %s\n' "$ARCH" >&2
         exit 1
@@ -36,7 +36,7 @@ esac
 
 DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${BIN_NAME}"
 
-printf '==> Antigravity Bypass Russia Installer\n'
+printf '==> Ultimate Antigravity Patcher Installer\n'
 printf 'Detected OS: %s, Architecture: %s\n' "$OS" "$ARCH"
 printf 'Downloading: %s\n' "$DOWNLOAD_URL"
 
@@ -45,15 +45,15 @@ cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
 
 if command -v curl >/dev/null 2>&1; then
-  curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/antigravity-bypass-russia"
+  curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/ultimate-antigravity-patcher"
 elif command -v wget >/dev/null 2>&1; then
-  wget -qO "$TMP_DIR/antigravity-bypass-russia" "$DOWNLOAD_URL"
+  wget -qO "$TMP_DIR/ultimate-antigravity-patcher" "$DOWNLOAD_URL"
 else
   printf 'Error: curl or wget is required to download.\n' >&2
   exit 1
 fi
 
-chmod +x "$TMP_DIR/antigravity-bypass-russia"
+chmod +x "$TMP_DIR/ultimate-antigravity-patcher"
 
 # Determine target install directory
 if [[ -n "${AG_BYPASS_INSTALL_DIR:-}" ]]; then
@@ -75,23 +75,23 @@ else
   mkdir -p "$INSTALL_DIR"
 fi
 
-TARGET="${INSTALL_DIR}/antigravity-bypass-russia"
+TARGET="${INSTALL_DIR}/ultimate-antigravity-patcher"
 ALIAS_TARGET="${INSTALL_DIR}/ag-bypass"
 
 printf 'Installing to: %s\n' "$TARGET"
 if [[ "$USE_SUDO" -eq 1 ]]; then
-  sudo cp "$TMP_DIR/antigravity-bypass-russia" "$TARGET"
+  sudo cp "$TMP_DIR/ultimate-antigravity-patcher" "$TARGET"
   sudo chmod 755 "$TARGET"
   sudo ln -sf "$TARGET" "$ALIAS_TARGET"
 else
-  cp "$TMP_DIR/antigravity-bypass-russia" "$TARGET"
+  cp "$TMP_DIR/ultimate-antigravity-patcher" "$TARGET"
   chmod 755 "$TARGET"
   ln -sf "$TARGET" "$ALIAS_TARGET"
 fi
 
-printf '\n\033[32m✔ Antigravity Bypass Russia успешно установлен!\033[0m\n'
+printf '\n\033[32m✔ Ultimate Antigravity Patcher успешно установлен!\033[0m\n'
 printf 'Доступные команды:\n'
-printf '  • antigravity-bypass-russia\n'
+printf '  • ultimate-antigravity-patcher\n'
 printf '  • ag-bypass\n\n'
 
 # Check if INSTALL_DIR is in PATH

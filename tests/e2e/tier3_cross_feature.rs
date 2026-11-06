@@ -34,11 +34,11 @@ fn test_t3_02_direct_nrpt_with_bandwidth_gated_hosts() {
     assert!(!ns_string.contains("127.0.0.53"));
 
     let temp = TempTestDir::new("nrpt_hosts");
-    let mut hosts_content = String::from("127.0.0.1 localhost\n# BEGIN ANTIGRAVITY-BYPASS-RUSSIA\n");
+    let mut hosts_content = String::from("127.0.0.1 localhost\n# BEGIN ULTIMATE ANTIGRAVITY PATCHER\n");
     for ip in &fast_relays {
         hosts_content.push_str(&format!("{} generativelanguage.googleapis.com\n", ip));
     }
-    hosts_content.push_str("# END ANTIGRAVITY-BYPASS-RUSSIA\n");
+    hosts_content.push_str("# END ULTIMATE ANTIGRAVITY PATCHER\n");
     let _path = temp.write_file("hosts", &hosts_content);
 
     let read_back = temp.read_file("hosts");
@@ -187,7 +187,7 @@ fn test_t3_10_full_activation_and_clean_rollback_cycle() {
     let hosts_path = temp.write_file("hosts", initial_hosts);
 
     // Step 1: Activation
-    let active_hosts = format!("{}\n# BEGIN ANTIGRAVITY-BYPASS-RUSSIA\n192.0.2.10 generativelanguage.googleapis.com\n# END ANTIGRAVITY-BYPASS-RUSSIA\n", initial_hosts.trim_end());
+    let active_hosts = format!("{}\n# BEGIN ULTIMATE ANTIGRAVITY PATCHER\n192.0.2.10 generativelanguage.googleapis.com\n# END ULTIMATE ANTIGRAVITY PATCHER\n", initial_hosts.trim_end());
     std::fs::write(&hosts_path, &active_hosts).unwrap();
     assert!(temp.read_file("hosts").contains("192.0.2.10"));
 

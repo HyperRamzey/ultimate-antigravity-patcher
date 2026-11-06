@@ -248,9 +248,21 @@ fn installations() -> Value {
                     versions.insert(v);
                 }
             }
+            let pi_mode = if inspected && crate::core::harness::is_supported_target(target.kind) {
+                crate::core::harness::report_for_path(&target.path).map(|(state, stock, patched)| {
+                    json!({
+                        "state": crate::core::harness::state_label(state),
+                        "spans_to_shorten": stock,
+                        "spans_shortened": patched,
+                    })
+                })
+            } else {
+                None
+            };
             targets.push(
                 json!({"component": format!("{:?}", target.kind), "size_bytes": size,
-                "architecture": binary_architecture(&target.path), "patch_state": state}),
+                "architecture": binary_architecture(&target.path), "patch_state": state,
+                "pi_mode": pi_mode}),
             );
         }
         if !targets.is_empty() || !versions.is_empty() {
@@ -483,7 +495,7 @@ pub fn collect() -> Value {
 
 fn write_report(directory: &Path, report: &Value) -> Result<PathBuf, String> {
     let mut file = tempfile::Builder::new()
-        .prefix("antigravity-diagnostics-")
+        .prefix("ultimate-antigravity-patcher-diagnostics-")
         .suffix(".json")
         .tempfile_in(directory)
         .map_err(|e| format!("Не создать отчёт: {e}"))?;

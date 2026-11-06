@@ -8,7 +8,7 @@ import textwrap
 
 def bundle(arm64: bytes, x64: bytes) -> str:
     script = '''#!/bin/bash
-# Antigravity Bypass Russia: native engines included for Intel and Apple Silicon.
+# Ultimate Antigravity Patcher: native engines included for Intel and Apple Silicon.
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 if [[ "$(uname -s)" != Darwin ]]; then
@@ -19,7 +19,7 @@ arch="$(uname -m)"
 case "$arch" in arm64|x86_64) ;; *) printf '%s\\n' 'Unsupported architecture.' >&2; exit 1 ;; esac
 umask 077
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/antigravity-bypass.XXXXXXXX")"
-engine="$work_dir/antigravity-bypass-russia"
+engine="$work_dir/ultimate-antigravity-patcher"
 cleanup() { rm -f -- "$engine"; rmdir -- "$work_dir"; }
 trap cleanup EXIT
 trap 'exit 130' INT

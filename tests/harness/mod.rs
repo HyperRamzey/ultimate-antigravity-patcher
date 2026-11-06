@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 /// Helper to get the compiled binary path for CLI execution tests.
 pub fn binary_path() -> &'static str {
-    env!("CARGO_BIN_EXE_antigravity-bypass-russia")
+    env!("CARGO_BIN_EXE_ultimate-antigravity-patcher")
 }
 
 /// Run the compiled binary with given arguments and optional timeout.

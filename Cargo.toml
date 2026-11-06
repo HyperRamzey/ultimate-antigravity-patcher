@@ -1,13 +1,13 @@
 [package]
-name = "antigravity-bypass-russia"
-version = "2.5.0"
+name = "ultimate-antigravity-patcher"
+version = "2.6.0"
 edition = "2021"
 rust-version = "1.89"
-authors = ["Antigravity Contributors"]
+authors = ["Ultimate Antigravity Patcher Contributors", "Antigravity Contributors"]
 license = "MIT"
-description = "Clean & Fast Antigravity 2.0 / Gemini Bypass and Rollback Tool for Windows, macOS & Linux (No VPN, SmartDNS NRPT & SIMD Binary Patcher)"
+description = "Ultimate Antigravity Patcher: region bypass, pi-style agent harness patches and clean rollback for Google Antigravity IDE and CLI on Windows, macOS & Linux (No VPN, SmartDNS NRPT & length-safe binary patcher)"
 readme = "README.md"
-keywords = ["antigravity", "antigravity-russia", "gemini", "dns-forwarder", "cross-platform"]
+keywords = ["antigravity", "antigravity-cli", "gemini", "dns-forwarder", "prompt-patching", "cross-platform"]
 
 [features]
 default = []

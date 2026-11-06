@@ -2,20 +2,21 @@
 
 <img src="assets/icon.png" width="115" height="115" alt="Antigravity Logo" />
 
-# ANTIGRAVITY-BYPASS-RUSSIA
+# ULTIMATE ANTIGRAVITY PATCHER
 
 ### ⚡ Разблокировка Google Antigravity & Gemini в России
 **Без VPN • Без смены страны Google-аккаунта • На полной скорости вашего интернета**
 
 [![Платформы](https://img.shields.io/badge/Платформа-Windows_•_macOS_•_Linux-0078D4.svg?style=flat-square&logo=linux&logoColor=white)](README.md)
 [![Сеть](https://img.shields.io/badge/Сеть-VPN_не_нужен-2ea44f.svg?style=flat-square&logo=shield&logoColor=white)](README.md)
-[![Размер](https://img.shields.io/badge/Размер-1.08_МБ_(Rust)-8A2BE2.svg?style=flat-square&logo=rust&logoColor=white)](https://github.com/vezlin1/antigravity-bypass-russia/releases)
+[![Размер](https://img.shields.io/badge/Размер-1.08_МБ_(Rust)-8A2BE2.svg?style=flat-square&logo=rust&logoColor=white)](https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases)
 [![Лицензия](https://img.shields.io/badge/Лицензия-MIT-informational.svg?style=flat-square)](LICENSE)
 
 <p align="center">
   <a href="#-что-это-такое">О проекте</a> •
   <a href="#-быстрый-старт">Быстрый старт</a> •
   <a href="#-как-это-работает">Как это работает</a> •
+  <a href="#-pi-режим-агента-и-точечные-патчи">Pi-режим</a> •
   <a href="#-поддерживаемые-редакторы">Поддержка</a> •
   <a href="#-часто-задаваемые-вопросы-faq">FAQ</a> •
   <a href="#-чистый-откат">Откат</a> •
@@ -28,7 +29,7 @@
 
 ## 💡 Что это такое
 
-**Antigravity Bypass Russia** — бесплатная открытая утилита, которая устраняет региональные блокировки (**`User is ineligible`**, **`Location not supported`**) в **Google Antigravity**, **Gemini**, **Antigravity IDE** и расширениях для **VS Code / Cursor / Windsurf**.
+**Ultimate Antigravity Patcher** — бесплатная открытая утилита, которая устраняет региональные блокировки (**`User is ineligible`**, **`Location not supported`**) в **Google Antigravity**, **Gemini**, **Antigravity IDE** и расширениях для **VS Code / Cursor / Windsurf**.
 
 Вам **больше не нужно**:
 - Держать постоянно включённым медленный зарубежный VPN;
@@ -37,7 +38,7 @@
 
 ### 📊 Сравнение способов работы
 
-| Возможность | Обычный VPN | Прокси / SOCKS5 | Antigravity-Bypass-Russia |
+| Возможность | Обычный VPN | Прокси / SOCKS5 | Ultimate Antigravity Patcher |
 | :--- | :---: | :---: | :---: |
 | **Скорость интернета** | ❌ Падает | ⚠️ Зависит от сервера | ✅ **100% скорость провайдера** |
 | **Нагрузка на систему** | ⚠️ Фоновое приложение | ⚠️ Фоновый процесс | ✅ **0% CPU (Native Rust)** |
@@ -47,7 +48,7 @@
 <br/>
 
 <div align="center">
-  <img src="assets/preview.png" width="720" alt="Интерфейс утилиты Antigravity Bypass Russia" />
+  <img src="assets/preview.png" width="720" alt="Интерфейс утилиты Ultimate Antigravity Patcher" />
 </div>
 
 ---
@@ -57,7 +58,7 @@
 ### 🪟 Windows 10 / 11
 
 #### Вариант 1: Готовый файл (Рекомендуется)
-1. Скачайте [**`antigravity-bypass-russia.exe`**](https://github.com/vezlin1/antigravity-bypass-russia/releases/latest) из раздела релизов.
+1. Скачайте [**`ultimate-antigravity-patcher.exe`**](https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases/latest) из раздела релизов.
 2. Запустите файл двойным кликом (при запросе подтвердите запуск от имени Администратора).
 3. В появившемся меню введите **`1`** (**`Полная разблокировка`**) и нажмите **Enter**.
 4. После сообщения «Готово!» запустите Antigravity и войдите в свой Google-аккаунт.
@@ -70,7 +71,7 @@
 <details>
 <summary><b>Инструкция для PowerShell</b></summary>
 
-1. Скачайте архив проекта: **[Download ZIP](https://github.com/vezlin1/antigravity-bypass-russia/archive/refs/heads/main.zip)** и распакуйте папку.
+1. Скачайте архив проекта: **[Download ZIP](https://github.com/HyperRamzey/ultimate-antigravity-patcher/archive/refs/heads/main.zip)** и распакуйте папку.
 2. Запустите **PowerShell от имени администратора**, перейдите в папку проекта и выполните:
    ```powershell
    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
@@ -86,12 +87,12 @@
 #### Вариант 1: Быстрый запуск в Терминале (Рекомендуется)
 1. Откройте **Терминал** и выполните команду для скачивания и запуска готовой утилиты:
    ```bash
-   curl -fsSL https://github.com/vezlin1/antigravity-bypass-russia/releases/latest/download/unlock_and_restore.sh -o unlock_and_restore.sh && chmod +x unlock_and_restore.sh && ./unlock_and_restore.sh
+   curl -fsSL https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases/latest/download/unlock_and_restore.sh -o unlock_and_restore.sh && chmod +x unlock_and_restore.sh && ./unlock_and_restore.sh
    ```
 2. В интерактивном меню введите **`1`** (**`Полная разблокировка`**) и нажмите **Enter**. Скрипт настроит системный резолвер и снимет региональные ограничения (при необходимости запросит пароль администратора).
 
 > [!TIP]
-> Вы также можете вручную скачать [**`unlock_and_restore.sh`**](https://github.com/vezlin1/antigravity-bypass-russia/releases/latest) из раздела релизов и запустить его через Терминал (`chmod +x unlock_and_restore.sh && ./unlock_and_restore.sh`).
+> Вы также можете вручную скачать [**`unlock_and_restore.sh`**](https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases/latest) из раздела релизов и запустить его через Терминал (`chmod +x unlock_and_restore.sh && ./unlock_and_restore.sh`).
 
 #### Вариант 2: Запуск из исходников (Для разработчиков)
 <details>
@@ -99,8 +100,8 @@
 
 Если у вас установлен **Rust** (`cargo`), вы можете запустить утилиту прямо из клонированного репозитория:
 ```bash
-git clone https://github.com/vezlin1/antigravity-bypass-russia.git
-cd antigravity-bypass-russia
+git clone https://github.com/HyperRamzey/ultimate-antigravity-patcher.git
+cd ultimate-antigravity-patcher
 chmod +x scripts/unlock_and_restore.sh
 ./scripts/unlock_and_restore.sh
 ```
@@ -120,27 +121,27 @@ chmod +x scripts/unlock_and_restore.sh
 #### Вариант 1: Установка в один клик (Рекомендуется)
 Выполните команду автоматической установки в терминале:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/vezlin1/antigravity-bypass-russia/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/HyperRamzey/ultimate-antigravity-patcher/main/scripts/install.sh | bash
 ```
 Скрипт автоматически определит вашу архитектуру (**x86_64** или **ARM64**), установит утилиту в систему и создаст команды:
-* `antigravity-bypass-russia`
+* `ultimate-antigravity-patcher`
 * `ag-bypass`
 
 Запустите утилиту командой `ag-bypass`, введите **`1`** (**`Полная разблокировка`**) и нажмите **Enter**.
 
 #### Вариант 2: Готовый пакет .deb или бинарный файл
 * **Пакет `.deb` (Ubuntu / Debian / Linux Mint):**
-  Скачайте [**`antigravity-bypass-russia-linux-x64.deb`**](https://github.com/vezlin1/antigravity-bypass-russia/releases/latest) и установите:
+  Скачайте [**`ultimate-antigravity-patcher-linux-x64.deb`**](https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases/latest) и установите:
   ```bash
-  sudo dpkg -i antigravity-bypass-russia-linux-x64.deb
+  sudo dpkg -i ultimate-antigravity-patcher-linux-x64.deb
   ```
 * **Прямой запуск бинарного файла:**
   ```bash
   # Для 64-битных ПК (x86_64):
-  curl -fsSL https://github.com/vezlin1/antigravity-bypass-russia/releases/latest/download/antigravity-bypass-russia-linux-x64 -o antigravity-bypass-russia && chmod +x antigravity-bypass-russia && ./antigravity-bypass-russia
+  curl -fsSL https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases/latest/download/ultimate-antigravity-patcher-linux-x64 -o ultimate-antigravity-patcher && chmod +x ultimate-antigravity-patcher && ./ultimate-antigravity-patcher
 
   # Для ARM64 (Raspberry Pi, Asahi Linux, ARM-серверы):
-  curl -fsSL https://github.com/vezlin1/antigravity-bypass-russia/releases/latest/download/antigravity-bypass-russia-linux-arm64 -o antigravity-bypass-russia && chmod +x antigravity-bypass-russia && ./antigravity-bypass-russia
+  curl -fsSL https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases/latest/download/ultimate-antigravity-patcher-linux-arm64 -o ultimate-antigravity-patcher && chmod +x ultimate-antigravity-patcher && ./ultimate-antigravity-patcher
   ```
 * **Arch Linux / Manjaro:**
   В репозитории доступен [`packages/arch/PKGBUILD`](packages/arch/PKGBUILD) для быстрой сборки и установки через `makepkg -si`.
@@ -163,8 +164,8 @@ sudo pacman -S base-devel openssl lsof iproute2 procps-ng psmisc
 
 Склонируйте репозиторий и запустите скрипт:
 ```bash
-git clone https://github.com/vezlin1/antigravity-bypass-russia.git
-cd antigravity-bypass-russia
+git clone https://github.com/HyperRamzey/ultimate-antigravity-patcher.git
+cd ultimate-antigravity-patcher
 chmod +x scripts/unlock_and_restore.sh
 ./scripts/unlock_and_restore.sh
 ```
@@ -186,6 +187,49 @@ chmod +x scripts/unlock_and_restore.sh
 
 > [!NOTE]
 > **Конфиденциальность:** Программа не сохраняет пароли, не перехватывает SSL-сертификаты, не читает ваш код и не собирает телеметрию.
+
+---
+
+## 🧠 Pi-режим агента и точечные патчи
+
+Antigravity несёт толстую служебную обвязку: агент тратит токены и шаги на разбор
+«каким именно инструментом мне можно это сделать», обязательные заходы в Knowledge
+Items, запрет на shell там, где он удобнее, и догмы про вёрстку. Pi-режим сокращает
+эти директивы в самих бинарниках IDE и CLI — до коротких разрешающих формулировок,
+как это делает [pi](https://github.com/badlogic/pi-mono). Модель, инструменты и
+цикл агента остаются штатными: меняется только текст инструкций.
+
+| Пункт меню | Команда | Действие |
+| --- | --- | --- |
+| `[8]` Включить Pi-режим | `pi-mode` | Сократить все директивы обвязки |
+| `[9]` Отключить Pi-режим | `pi-mode-off` | Вернуть исходные тексты |
+| `[10]` Точечные патчи | `patches` | Экран выбора: отметить нужные пункты |
+
+На экране `[10]` показаны все восемь известных правок — гейт региона и семь
+директив обвязки — с их состоянием в установленных файлах. Отмеченное состояние
+и есть результат применения: снятый пункт возвращается к исходным байтам из
+`backup`, порядок нажатий на результат не влияет.
+
+```text
+[1] [✓] Гейт региона             в файлах: включён (2 из 2)
+[2] [✓] Выбор инструмента        в файлах: включён (2 из 2)
+[3] [✓] Запрет shell-команд      в файлах: включён (2 из 2)
+...
+[a] включить все   [n] снять все   [s] применить   [0] назад
+```
+
+Гарантии режима:
+
+- **Размер файла не меняется.** Директивы укорачиваются на месте, хвост дополняется
+  пробелами; машинный код (секция `.text`) не затрагивается — правки ищутся и
+  ставятся только в read-only секциях с текстами.
+- **Откат сохраняется.** При возврате Pi-режима гейт региона, если он был
+  пропатчен, ставится заново: обход блокировки не «теряется» из-за отмены обвязки.
+  Полный откат всех изменений — пункт `[6]`.
+- **Чужие правки не затираются.** Если файл изменён не этим инструментом и
+  исходный эталон не сходится, операция отменяется без записи.
+- **Наблюдаемость.** Строка `Pi-режим агента` в статусе и поле `pi_mode` в
+  диагностике (`report`) показывают состояние и число сокращённых участков.
 
 ---
 
@@ -249,7 +293,7 @@ chmod +x scripts/unlock_and_restore.sh
 ## ↩️ Чистый откат
 
 Если вы решите полностью удалить изменения:
-1. Запустите `antigravity-bypass-russia.exe` (или скрипт).
+1. Запустите `ultimate-antigravity-patcher.exe` (или скрипт).
 2. Выберите пункт **`6. ПОЛНЫЙ ОТКАТ`**.
 3. Программа автоматически:
    - Восстановит оригинальные файлы ядра и интерфейса из резервных копий `.bak`;
@@ -265,8 +309,8 @@ chmod +x scripts/unlock_and_restore.sh
 
 ```bash
 # Клонирование репозитория
-git clone https://github.com/vezlin1/antigravity-bypass-russia.git
-cd antigravity-bypass-russia
+git clone https://github.com/HyperRamzey/ultimate-antigravity-patcher.git
+cd ultimate-antigravity-patcher
 
 # Сборка релизной версии с максимальной оптимизацией (Fat LTO)
 cargo build --release
@@ -277,8 +321,12 @@ cargo build --release
 
 ## 🙏 Благодарности
 
-Проект вдохновлен наработками и концепциями:
-- [confeden/Antigravity](https://github.com/confeden/Antigravity)
+- **Проект-предшественник.** Этот форк вырос из [vezlin1/antigravity-bypass-russia](https://github.com/vezlin1/antigravity-bypass-russia)
+  и сохраняет его обход региона, SmartDNS и чистый откат. Благодарим автора и контрибьюторов апстрима
+  (история коммитов сохранена целиком, лицензия MIT с обеими копирайтами — в [LICENSE](LICENSE)).
+- [confeden/Antigravity](https://github.com/confeden/Antigravity) — наработки и концепции обхода.
+- [badlogic/pi-mono](https://github.com/badlogic/pi-mono) — эталон тонкой агентской обвязки,
+  на который ориентирован Pi-режим.
 
 ---
 

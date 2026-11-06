@@ -52,7 +52,7 @@ jobs:
           echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
       - name: Isolated regression tests
         if: matrix.target != 'aarch64-unknown-linux-gnu'
-        run: cargo test --locked --bin antigravity-bypass-russia --target ${{ matrix.target }}
+        run: cargo test --locked --bin ultimate-antigravity-patcher --target ${{ matrix.target }}
       - name: Socket regression tests
         if: matrix.target != 'aarch64-unknown-linux-gnu'
         run: cargo test --locked --test socket_tests --target ${{ matrix.target }}
@@ -73,13 +73,13 @@ jobs:
       - name: macOS owner build kit
         run: python tests/verify_macos_build_kit.py
       - name: Build executable for read-only smoke checks
-        run: cargo build --locked --bin antigravity-bypass-russia --target ${{ matrix.target }} ${{ matrix.target == 'aarch64-unknown-linux-gnu' && '--features vendored-openssl' || '' }}
+        run: cargo build --locked --bin ultimate-antigravity-patcher --target ${{ matrix.target }} ${{ matrix.target == 'aarch64-unknown-linux-gnu' && '--features vendored-openssl' || '' }}
       - name: Linux setup and rollback in isolated namespaces
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: sudo python3 tests/verify_linux_runtime.py target/${{ matrix.target }}/debug/antigravity-bypass-russia
+        run: sudo python3 tests/verify_linux_runtime.py target/${{ matrix.target }}/debug/ultimate-antigravity-patcher
       - name: Read-only CLI and diagnostic export
         if: matrix.target != 'aarch64-unknown-linux-gnu'
-        run: python tests/verify_release.py target/${{ matrix.target }}/debug/antigravity-bypass-russia${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: python tests/verify_release.py target/${{ matrix.target }}/debug/ultimate-antigravity-patcher${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Install Python 3.9 for packaging compatibility
         if: runner.os == 'Windows'
         uses: actions/setup-python@v5

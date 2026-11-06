@@ -46,7 +46,7 @@ TLS/HTTP-проверка подтверждает достижимость се
 
 ## Автоматические проверки
 
-Основная команда: `cargo test --locked --bin antigravity-bypass-russia`.
+Основная команда: `cargo test --locked --bin ultimate-antigravity-patcher`.
 Она запускает изолированные тесты, не включает обход на тестирующей машине.
 Старые интеграционные сценарии, которые могут менять ОС, не запускаются
 с `--ignored` для проверки этой задачи.
@@ -62,7 +62,7 @@ TLS/HTTP-проверка подтверждает достижимость се
 Windows x64, macOS ARM64 и macOS Intel для PR и веток `main`/`fix/**`.
 Успех этих проверок не является проверкой генерации в аккаунте Google.
 
-Первый прогон ветки: [GitHub Actions, 4800238](https://github.com/vezlin1/antigravity-bypass-russia/actions/runs/34853376101)
+Первый прогон ветки: [GitHub Actions, 4800238](https://github.com/HyperRamzey/ultimate-antigravity-patcher/actions/runs/34853376101)
 — успешно на всех трёх платформах. Результат для актуального коммита нужно
 сверять в workflow, включая повторный прогон после добавления блокировки.
 

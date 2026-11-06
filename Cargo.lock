@@ -12,28 +12,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "antigravity-bypass-russia"
-version = "2.5.0"
-dependencies = [
- "jsonc-parser",
- "libc",
- "memchr",
- "native-tls",
- "object",
- "rcgen",
- "regex",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "time",
- "windows-sys 0.61.2",
- "winres",
-]
-
-[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1282,6 +1260,28 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ultimate-antigravity-patcher"
+version = "2.6.0"
+dependencies = [
+ "jsonc-parser",
+ "libc",
+ "memchr",
+ "native-tls",
+ "object",
+ "rcgen",
+ "regex",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "windows-sys 0.61.2",
+ "winres",
+]
 
 [[package]]
 name = "unicode-ident"

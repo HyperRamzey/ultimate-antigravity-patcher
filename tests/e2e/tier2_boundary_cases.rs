@@ -420,7 +420,7 @@ fn test_f7_b04_preexisting_user_mappings() {
 
 #[test]
 fn test_f7_b05_duplicate_hosts_blocks() {
-    let duplicate_blocks = "# BEGIN ANTIGRAVITY-BYPASS-RUSSIA\n192.0.2.10 test.com\n# END ANTIGRAVITY-BYPASS-RUSSIA\n127.0.0.1 localhost\n# BEGIN ANTIGRAVITY-BYPASS-RUSSIA\n111.88.96.50 test2.com\n# END ANTIGRAVITY-BYPASS-RUSSIA\n";
+    let duplicate_blocks = "# BEGIN ULTIMATE ANTIGRAVITY PATCHER\n192.0.2.10 test.com\n# END ULTIMATE ANTIGRAVITY PATCHER\n127.0.0.1 localhost\n# BEGIN ULTIMATE ANTIGRAVITY PATCHER\n111.88.96.50 test2.com\n# END ULTIMATE ANTIGRAVITY PATCHER\n";
     let stripped = strip_hosts_block(duplicate_blocks);
     assert_eq!(stripped.trim(), "127.0.0.1 localhost");
 }
@@ -451,7 +451,7 @@ fn test_f8_b02_rollback_missing_backup_files() {
 
 #[test]
 fn test_f8_b03_repeated_rollback_calls() {
-    let mut hosts = "127.0.0.1 localhost\n# BEGIN ANTIGRAVITY-BYPASS-RUSSIA\n# END ANTIGRAVITY-BYPASS-RUSSIA\n".to_string();
+    let mut hosts = "127.0.0.1 localhost\n# BEGIN ULTIMATE ANTIGRAVITY PATCHER\n# END ULTIMATE ANTIGRAVITY PATCHER\n".to_string();
     for _ in 0..3 {
         hosts = strip_hosts_block(&hosts);
     }

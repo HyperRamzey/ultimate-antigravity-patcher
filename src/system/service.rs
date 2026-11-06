@@ -5,11 +5,20 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const FORWARDER_FLAG: &str = "--dns-forwarder";
-pub const TASK_NAME: &str = "AntigravityBypassRussia";
-pub const LAUNCHD_LABEL: &str = "com.antigravity.bypass.russia";
-pub const LAUNCHD_PLIST: &str = "/Library/LaunchDaemons/com.antigravity.bypass.russia.plist";
-pub const SYSTEMD_SERVICE: &str = "/etc/systemd/system/antigravity-bypass-russia.service";
-pub const SYSTEMD_LABEL: &str = "antigravity-bypass-russia";
+pub const TASK_NAME: &str = "UltimateAntigravityPatcher";
+pub const LAUNCHD_LABEL: &str = "com.ultimateantigravity.patcher";
+pub const LAUNCHD_PLIST: &str = "/Library/LaunchDaemons/com.ultimateantigravity.patcher.plist";
+pub const SYSTEMD_SERVICE: &str = "/etc/systemd/system/ultimate-antigravity-patcher.service";
+pub const SYSTEMD_LABEL: &str = "ultimate-antigravity-patcher";
+
+// Имена службы и каталога до переименования проекта. Установка прежней версии
+// продолжает находиться, останавливаться и попадать в откат: иначе машина с уже
+// включённым обходом осталась бы с сиротской службой и DNS-перехватом.
+pub const LEGACY_TASK_NAME: &str = "AntigravityBypassRussia";
+pub const LEGACY_LAUNCHD_LABEL: &str = "com.antigravity.bypass.russia";
+pub const LEGACY_LAUNCHD_PLIST: &str = "/Library/LaunchDaemons/com.antigravity.bypass.russia.plist";
+pub const LEGACY_SYSTEMD_SERVICE: &str = "/etc/systemd/system/antigravity-bypass-russia.service";
+pub const LEGACY_SYSTEMD_LABEL: &str = "antigravity-bypass-russia";
 pub const EXE_NAME: &str = if cfg!(target_os = "windows") {
     "ag_dns.exe"
 } else {
@@ -20,22 +29,47 @@ pub fn install_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Ok(p) = std::env::var("ProgramData") {
-            return PathBuf::from(p).join("AntigravityBypassRussia");
+            return PathBuf::from(p).join("UltimateAntigravityPatcher");
         }
-        PathBuf::from("C:\\ProgramData\\AntigravityBypassRussia")
+        PathBuf::from("C:\\ProgramData\\UltimateAntigravityPatcher")
     }
     #[cfg(target_os = "macos")]
     {
-        PathBuf::from("/Library/Application Support/AntigravityBypassRussia")
+        PathBuf::from("/Library/Application Support/UltimateAntigravityPatcher")
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        PathBuf::from("/var/lib/antigravity_bypass_russia")
+        PathBuf::from("/var/lib/ultimate_antigravity_patcher")
     }
 }
 
 pub fn installed_exe() -> PathBuf {
     install_dir().join(EXE_NAME)
+}
+
+/// Каталог службы до переименования.
+pub fn legacy_install_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(p) = std::env::var("ProgramData") {
+            return PathBuf::from(p).join("AntigravityBypassRussia");
+        }
+        return PathBuf::from("C:\\ProgramData\\AntigravityBypassRussia");
+    }
+    #[cfg(target_os = "macos")]
+    return PathBuf::from("/Library/Application Support/AntigravityBypassRussia");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return PathBuf::from("/var/lib/antigravity_bypass_russia");
+}
+
+/// Бинарник форвардера, который реально установлен: новый, а если его нет —
+/// прежний. По нему узнаём процесс службы и снимаем службу при откате.
+pub fn active_exe() -> PathBuf {
+    let current = installed_exe();
+    if current.exists() {
+        return current;
+    }
+    legacy_install_dir().join(EXE_NAME)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -52,16 +86,22 @@ fn classify_launchd_query(success: bool, code: Option<i32>, stderr: &str) -> Res
     ))
 }
 
-#[cfg(target_os = "macos")]
-fn mac_job_loaded() -> Result<bool, String> {
+/// Загружена ли работа launchd с таким именем.
+#[cfg(any(target_os = "macos", test))]
+fn launchd_label_loaded(label: &str) -> Result<bool, String> {
     let output =
-        crate::system::command::output("launchctl", ["print", &format!("system/{LAUNCHD_LABEL}")])
+        crate::system::command::output("launchctl", ["print", &format!("system/{label}")])
             .map_err(|e| format!("launchctl print: {e}"))?;
     classify_launchd_query(
         output.status.success(),
         output.status.code(),
         &String::from_utf8_lossy(&output.stderr),
     )
+}
+
+#[cfg(target_os = "macos")]
+fn mac_job_loaded() -> Result<bool, String> {
+    launchd_label_loaded(LAUNCHD_LABEL)
 }
 
 #[cfg(target_os = "macos")]
@@ -124,17 +164,17 @@ mod windows_tests {
         for (text, code, expected) in [
             ("", 0, Some(false)),
             (
-                "\"\\other\\AntigravityBypassRussia\",\"N/A\",\"Ready\"",
+                "\"\\other\\UltimateAntigravityPatcher\",\"N/A\",\"Ready\"",
                 0,
                 Some(false),
             ),
             (
-                "\"\\AntigravityBypassRussia,other\",\"N/A\",\"Ready\"",
+                "\"\\UltimateAntigravityPatcher,other\",\"N/A\",\"Ready\"",
                 0,
                 Some(false),
             ),
             (
-                "\"\\AntigravityBypassRussia\",\"Н/Д\",\"Выполняется\"",
+                "\"\\UltimateAntigravityPatcher\",\"Н/Д\",\"Выполняется\"",
                 0,
                 Some(true),
             ),
@@ -143,7 +183,7 @@ mod windows_tests {
                 0,
                 Some(true),
             ),
-            ("\"\\AntigravityBypassRussia\",\"N/A\",\"Ready\"", 1, None),
+            ("\"\\UltimateAntigravityPatcher\",\"N/A\",\"Ready\"", 1, None),
         ] {
             let result = registered_response(std::process::Output {
                 status: std::process::ExitStatus::from_raw(code),
@@ -192,6 +232,18 @@ fn xml_text(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Строка вывода `schtasks /Query /FO CSV /NH`: в первом поле полный путь задачи.
+/// Узнаём и новое имя, и прежнее — установка прежней версии тоже считается службой.
+pub(crate) fn task_row_matches(line: &str) -> bool {
+    [TASK_NAME, LEGACY_TASK_NAME].iter().any(|name| {
+        let prefix = format!("\"\\{name}\",");
+        line.trim_start()
+            .as_bytes()
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    })
+}
+
 #[cfg(windows)]
 fn registered_response(output: std::process::Output) -> Result<bool, String> {
     if !output.status.success() {
@@ -203,13 +255,7 @@ fn registered_response(output: std::process::Output) -> Result<bool, String> {
     // /FO CSV /NH always puts the full task path in the first quoted field.
     // Match the complete root task, including its closing quote and delimiter;
     // localized status/date fields and similarly named tasks are irrelevant.
-    let prefix = format!("\"\\{TASK_NAME}\",");
-    Ok(String::from_utf8_lossy(&output.stdout).lines().any(|line| {
-        line.trim_start()
-            .as_bytes()
-            .get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
-    }))
+    Ok(String::from_utf8_lossy(&output.stdout).lines().any(task_row_matches))
 }
 
 pub fn registered_state() -> Result<bool, String> {
@@ -222,15 +268,18 @@ pub fn registered_state() -> Result<bool, String> {
     }
     #[cfg(target_os = "macos")]
     {
-        if Path::new(LAUNCHD_PLIST).exists() {
-            Ok(true)
-        } else {
-            mac_job_loaded()
+        if Path::new(LAUNCHD_PLIST).exists() || Path::new(LEGACY_LAUNCHD_PLIST).exists() {
+            return Ok(true);
         }
+        if mac_job_loaded()? {
+            return Ok(true);
+        }
+        Ok(launchd_label_loaded(LEGACY_LAUNCHD_LABEL)?)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Ok(linux_has_systemd() && Path::new(SYSTEMD_SERVICE).exists())
+        Ok(linux_has_systemd()
+            && (Path::new(SYSTEMD_SERVICE).exists() || Path::new(LEGACY_SYSTEMD_SERVICE).exists()))
     }
 }
 
@@ -313,9 +362,10 @@ fn linux_worker_pids() -> Result<Vec<i32>, String> {
         {
             return Err("Не удалось проверить процесс DNS-службы; запустите проверку с правами администратора".into());
         }
+        let active = active_exe();
         if executable.is_ok_and(|path| {
-            path == installed_exe()
-                || path.to_string_lossy() == format!("{} (deleted)", installed_exe().display())
+            path == active
+                || path.to_string_lossy() == format!("{} (deleted)", active.display())
         }) {
             pids.push(pid);
         }
@@ -357,7 +407,7 @@ fn windows_task_xml(dst: &Path) -> String {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Antigravity Bypass Russia DNS Forwarder (Local Relay)</Description>
+    <Description>Ultimate Antigravity Patcher DNS Forwarder (Local Relay)</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>
@@ -520,7 +570,45 @@ mod binary_update_tests {
     }
 }
 
+/// Служба прежней версии (до переименования) снимается и удаляется: две службы не
+/// должны спорить за локальный DNS. Каталоги состояния при этом не трогаются —
+/// они нужны для отката.
+fn retire_legacy_service() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = crate::system::command::output("schtasks", ["/End", "/TN", LEGACY_TASK_NAME]);
+        let _ =
+            crate::system::command::output("schtasks", ["/Delete", "/TN", LEGACY_TASK_NAME, "/F"]);
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unload_launchd_label(LEGACY_LAUNCHD_LABEL)?;
+        if Path::new(LEGACY_LAUNCHD_PLIST).exists() {
+            fs::remove_file(LEGACY_LAUNCHD_PLIST)
+                .map_err(|e| format!("Удаление прежнего plist: {e}"))?;
+        }
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if !Path::new(LEGACY_SYSTEMD_SERVICE).exists() {
+            return Ok(());
+        }
+        if linux_has_systemd() {
+            linux_systemctl(&["stop", LEGACY_SYSTEMD_LABEL])?;
+            linux_systemctl(&["disable", LEGACY_SYSTEMD_LABEL])?;
+        }
+        fs::remove_file(LEGACY_SYSTEMD_SERVICE).map_err(|e| e.to_string())?;
+        if linux_has_systemd() {
+            linux_systemctl(&["daemon-reload"])?;
+        }
+        Ok(())
+    }
+}
+
 pub fn enable() -> Result<(), String> {
+    retire_legacy_service()?;
     let dir = install_dir();
     fs::create_dir_all(&dir).map_err(|e| {
         format!(
@@ -555,7 +643,7 @@ pub fn enable() -> Result<(), String> {
 
         stop_worker()?;
 
-        let mut copy_res = Err(std::io::Error::new(std::io::ErrorKind::Other, "init"));
+        let mut copy_res = Err(std::io::Error::other("init"));
         for attempt in 0..20 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             // Rename on the same filesystem replaces the old binary atomically.
@@ -716,7 +804,7 @@ pub fn enable() -> Result<(), String> {
     {
         let unit_content = format!(
             "[Unit]\n\
-            Description=Antigravity Bypass Russia DNS Forwarder\n\
+            Description=Ultimate Antigravity Patcher DNS Forwarder\n\
             After=network.target\n\n\
             [Service]\n\
             Type=simple\n\
@@ -850,28 +938,41 @@ pub fn disable() -> Result<(), String> {
     running_state()?;
     #[cfg(target_os = "windows")]
     {
-        let _ = crate::system::command::output("schtasks", ["/End", "/TN", TASK_NAME]);
-        let _ = crate::system::command::output("schtasks", ["/Delete", "/TN", TASK_NAME, "/F"]);
+        for name in [TASK_NAME, LEGACY_TASK_NAME] {
+            let _ = crate::system::command::output("schtasks", ["/End", "/TN", name]);
+            let _ = crate::system::command::output("schtasks", ["/Delete", "/TN", name, "/F"]);
+        }
         let _ = crate::system::command::output("taskkill", ["/F", "/T", "/IM", EXE_NAME]);
     }
     #[cfg(target_os = "macos")]
     {
         unload_mac_job()?;
-        if Path::new(LAUNCHD_PLIST).exists() {
-            fs::remove_file(LAUNCHD_PLIST).map_err(|e| format!("Удаление plist: {e}"))?;
+        unload_launchd_label(LEGACY_LAUNCHD_LABEL)?;
+        for plist in [LAUNCHD_PLIST, LEGACY_LAUNCHD_PLIST] {
+            if Path::new(plist).exists() {
+                fs::remove_file(plist).map_err(|e| format!("Удаление plist: {e}"))?;
+            }
         }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if linux_has_systemd() && Path::new(SYSTEMD_SERVICE).exists() {
-            linux_systemctl(&["stop", SYSTEMD_LABEL])?;
-            linux_systemctl(&["disable", SYSTEMD_LABEL])?;
-        }
-        if Path::new(SYSTEMD_SERVICE).exists() {
-            fs::remove_file(SYSTEMD_SERVICE).map_err(|e| e.to_string())?;
-            if linux_has_systemd() {
-                linux_systemctl(&["daemon-reload"])?;
+        let mut reload = false;
+        for (unit, label) in [
+            (SYSTEMD_SERVICE, SYSTEMD_LABEL),
+            (LEGACY_SYSTEMD_SERVICE, LEGACY_SYSTEMD_LABEL),
+        ] {
+            if !Path::new(unit).exists() {
+                continue;
             }
+            if linux_has_systemd() {
+                linux_systemctl(&["stop", label])?;
+                linux_systemctl(&["disable", label])?;
+            }
+            fs::remove_file(unit).map_err(|e| e.to_string())?;
+            reload = true;
+        }
+        if reload && linux_has_systemd() {
+            linux_systemctl(&["daemon-reload"])?;
         }
     }
 
@@ -890,9 +991,51 @@ pub fn disable() -> Result<(), String> {
     }
 
     // Keep state/backups until their owners have verified restoration. Never delete this tree.
-    let installed = installed_exe();
-    if std::env::current_exe().ok().as_ref() != Some(&installed) && installed.exists() {
-        fs::remove_file(&installed).map_err(|e| format!("Не удалить бинарник службы: {e}"))?;
+    let self_exe = std::env::current_exe().ok();
+    for installed in [installed_exe(), legacy_install_dir().join(EXE_NAME)] {
+        if self_exe.as_ref() != Some(&installed) && installed.exists() {
+            fs::remove_file(&installed).map_err(|e| format!("Не удалить бинарник службы: {e}"))?;
+        }
     }
     Ok(())
+}
+
+/// Выгрузка работы launchd по имени (в том числе прежнего).
+#[cfg(target_os = "macos")]
+fn unload_launchd_label(label: &str) -> Result<(), String> {
+    if !launchd_label_loaded(label)? {
+        return Ok(());
+    }
+    let output = crate::system::command::output("launchctl", ["bootout", &format!("system/{label}")])
+        .map_err(|e| format!("launchctl bootout: {e}"))?;
+    if !output.status.success() && launchd_label_loaded(label)? {
+        return Err(format!(
+            "launchd не снял работу {label}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod task_name_tests {
+    use super::task_row_matches;
+
+    #[test]
+    fn both_task_names_are_recognised() {
+        assert!(task_row_matches(r#""\UltimateAntigravityPatcher","N/A","Ready""#));
+        assert!(task_row_matches(r#""\AntigravityBypassRussia","N/A","Ready""#));
+        assert!(task_row_matches(r#""\ultimateantigravitypatcher","N/A","Готово""#));
+    }
+
+    #[test]
+    fn other_tasks_and_prefix_lookalikes_are_not_mine() {
+        assert!(!task_row_matches(r#""\OtherTask","N/A","Ready""#));
+        assert!(
+            !task_row_matches(r#""\UltimateAntigravityPatcherExtra","N/A","Ready""#),
+            "чужая задача с тем же началом не должна считаться нашей"
+        );
+        assert!(!task_row_matches("UltimateAntigravityPatcher,Ready"));
+        assert!(!task_row_matches(""));
+    }
 }

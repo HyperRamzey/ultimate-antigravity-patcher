@@ -2,6 +2,9 @@
 static MUTEX_HANDLE: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
+#[cfg(unix)]
+const LEGACY_LOCK_PATH: &str = "/tmp/antigravity_bypass_russia.lock";
+
 pub fn check_single_instance() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -21,7 +24,7 @@ pub fn check_single_instance() -> bool {
         }
 
         const ERROR_ALREADY_EXISTS: u32 = 183;
-        let name: Vec<u16> = OsStr::new("Global\\AntigravityBypassRussia_Instance_Lock")
+        let name: Vec<u16> = OsStr::new("Global\\UltimateAntigravityPatcher_Instance_Lock")
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
@@ -45,7 +48,14 @@ pub fn check_single_instance() -> bool {
         use std::fs::OpenOptions;
         use std::os::unix::io::AsRawFd;
 
-        let lock_path = "/tmp/antigravity_bypass_russia.lock";
+        let lock_path = "/tmp/ultimate_antigravity_patcher.lock";
+        // Прежний замок тоже проверяется: запуск старой версии рядом с новой
+        // означал бы две попытки перестроить DNS и файлы одновременно.
+        if std::fs::File::open(LEGACY_LOCK_PATH).is_ok_and(|legacy| {
+            unsafe { libc::flock(legacy.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 }
+        }) {
+            return false;
+        }
         if let Ok(file) = OpenOptions::new()
             .read(true)
             .write(true)

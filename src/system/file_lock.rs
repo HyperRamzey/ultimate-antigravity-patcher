@@ -13,7 +13,7 @@ pub fn close_application(paths: &[PathBuf]) -> Result<(), String> {
     {
         // Do not kill unrelated installations or a terminal sharing a process
         // name. The caller can ask the user to close the reported holders.
-        return wait_for_holders_to_exit(|| holders(paths), std::time::Duration::from_secs(5));
+        wait_for_holders_to_exit(|| holders(paths), std::time::Duration::from_secs(5))
     }
     #[cfg(not(any(windows, unix)))]
     return wait_for_holders_to_exit(|| holders(paths), std::time::Duration::from_secs(5));
@@ -672,7 +672,7 @@ mod tests {
             "C:/Other/agy.exe",
             "C:/Program Files/nodejs/node.exe",
             "C:/Apps/Antigravity-other/node.exe",
-            "C:/Apps/Antigravity/antigravity-bypass-russia.exe",
+            "C:/Apps/Antigravity/ultimate-antigravity-patcher.exe",
             "C:/Windows/System32/cmd.exe",
         ] {
             assert!(!super::owned_application(Path::new(path), &paths), "{path}");

@@ -30,9 +30,9 @@
 ## Воспроизведение
 
 ```sh
-cargo test --locked --bin antigravity-bypass-russia --test socket_tests
+cargo test --locked --bin ultimate-antigravity-patcher --test socket_tests
 cargo build --locked
-sudo python3 tests/verify_linux_runtime.py target/debug/antigravity-bypass-russia
+sudo python3 tests/verify_linux_runtime.py target/debug/ultimate-antigravity-patcher
 ```
 
 Последняя команда требует `unshare`, `mount`, `iproute2`, `lsof` и OpenSSL. Она создаёт отдельные пространства PID, монтирования и сети: hosts, DNS, системные команды и служба тестируются без изменения рабочей сети WSL.

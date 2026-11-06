@@ -66,7 +66,7 @@ def main():
             environment = dict(os.environ)
             environment[f"AGY_{arch.upper()}_FIXTURE"] = str(binary)
             environment["AGY_X64_GATE_COUNT"] = "1"
-            command = ["cargo", "test", "--locked", "--bin", "antigravity-bypass-russia"]
+            command = ["cargo", "test", "--locked", "--bin", "ultimate-antigravity-patcher"]
             if args.target:
                 command.extend(["--target", args.target])
             test = "official_arm64_cli_fixture" if arch == "arm64" else "official_x64_cli_fixture"
@@ -104,7 +104,7 @@ def main():
             environment = dict(os.environ)
             environment[f"AGY_{arch.upper()}_FIXTURE"] = str(binary)
             environment["AGY_X64_GATE_COUNT"] = "1"
-            command = ["cargo", "test", "--locked", "--bin", "antigravity-bypass-russia"]
+            command = ["cargo", "test", "--locked", "--bin", "ultimate-antigravity-patcher"]
             if args.target:
                 command.extend(["--target", args.target])
             command.extend([f"official_{arch}_cli_fixture", "--", "--ignored", "--nocapture"])

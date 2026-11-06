@@ -1,7 +1,10 @@
 //! Restore the per-user macOS GUI environment saved by the former HTTP gateway.
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
-const LABEL: &str = "com.antigravity.bypass.response-endpoint";
+const LABEL: &str = "com.ultimateantigravity.response-endpoint";
+/// LaunchAgent прежней версии: его тоже снимаем, иначе после переименования
+/// у пользователя останется висеть агент, которого мы больше не видим.
+const LEGACY_LABEL: &str = "com.antigravity.bypass.response-endpoint";
 #[derive(Serialize, Deserialize)]
 struct Backup {
     original: Option<String>,
@@ -10,8 +13,11 @@ struct Backup {
 fn backup_path() -> PathBuf {
     crate::net::config::directory().join("automatic-endpoint-session.json")
 }
+fn agent_path_for(label: &str) -> PathBuf {
+    crate::system::env::expand_env_vars("~/Library/LaunchAgents").join(format!("{label}.plist"))
+}
 fn agent_path() -> PathBuf {
-    crate::system::env::expand_env_vars("~/Library/LaunchAgents").join(format!("{LABEL}.plist"))
+    agent_path_for(LABEL)
 }
 fn user_id() -> Result<String, String> {
     use std::os::unix::fs::MetadataExt;
@@ -74,6 +80,8 @@ pub fn restore() -> Result<(), String> {
             return Err("Endpoint сессии изменён; копия сохранена".into());
         }
         crate::system::journal::restore(&agent_path())?;
+        // Прежний агент: записи журнала нет — restore просто вернёт false.
+        crate::system::journal::restore(&agent_path_for(LEGACY_LABEL))?;
         fs::remove_file(backup_path()).map_err(|e| e.to_string())?;
     }
     Ok(())

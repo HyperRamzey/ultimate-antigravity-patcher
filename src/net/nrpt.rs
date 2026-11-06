@@ -141,7 +141,7 @@ pub fn get_nrpt_status_info() -> (usize, Option<String>, bool) {
                     continue;
                 }
                 if let Ok(content) = std::fs::read_to_string(path) {
-                    if content.contains("# ANTIGRAVITY-BYPASS-RUSSIA") {
+                    if content.contains("# ULTIMATE ANTIGRAVITY PATCHER") {
                         count += 1;
                         if servers.is_none() {
                             servers = content.lines().find_map(|line| {
@@ -274,7 +274,11 @@ mod registry {
     const NOT_FOUND: i32 = 2;
     const MORE_DATA: i32 = 234;
     const NO_MORE_ITEMS: i32 = 259;
-    const OWNED_PREFIX: &str = "ANTIGRAVITY_BYPASS_";
+    const OWNED_PREFIX: &str = "ULTIMATE_AG_PATCHER_";
+    /// Прежние префикс и метка правил NRPT: правила, созданные до переименования
+    /// проекта, по-прежнему считаются нашими — иначе откат оставил бы их висеть.
+    const LEGACY_OWNED_PREFIX: &str = "ANTIGRAVITY_BYPASS_";
+    pub(super) const LEGACY_NRPT_TAG: &str = "ANTIGRAVITY-BYPASS-RUSSIA";
 
     #[link(name = "advapi32")]
     extern "system" {
@@ -554,8 +558,11 @@ mod registry {
     impl Rule {
         pub(super) fn owned(&self) -> bool {
             self.id.starts_with(OWNED_PREFIX)
+                || self.id.starts_with(LEGACY_OWNED_PREFIX)
                 || self.comment.contains(NRPT_TAG)
                 || self.display_name.contains(NRPT_TAG)
+                || self.comment.contains(LEGACY_NRPT_TAG)
+                || self.display_name.contains(LEGACY_NRPT_TAG)
         }
         fn foreign(&self, policy: bool) -> ForeignRule {
             ForeignRule {

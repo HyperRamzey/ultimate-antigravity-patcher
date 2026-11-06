@@ -1,25 +1,25 @@
-# Maintainer: animesao <175932616+animesao@users.noreply.github.com>
-pkgname=antigravity-bypass-russia-bin
-pkgver=2.5.0
+# Maintainer: HyperRamzey <hyperramzey@users.noreply.github.com>
+pkgname=ultimate-antigravity-patcher-bin
+pkgver=2.6.0
 pkgrel=1
-pkgdesc="Google Antigravity & Gemini bypass in Russia (No VPN, SmartDNS & SIMD Binary Patcher)"
+pkgdesc="Region bypass and pi-style agent harness patches for Google Antigravity IDE and CLI (No VPN, SmartDNS, clean rollback)"
 arch=('x86_64' 'aarch64')
-url="https://github.com/vezlin1/antigravity-bypass-russia"
+url="https://github.com/HyperRamzey/ultimate-antigravity-patcher"
 license=('MIT')
 depends=('openssl' 'glibc' 'gcc-libs' 'iproute2' 'procps-ng' 'psmisc' 'lsof' 'sudo')
-provides=('antigravity-bypass-russia')
-conflicts=('antigravity-bypass-russia')
+provides=('ultimate-antigravity-patcher')
+conflicts=('ultimate-antigravity-patcher')
 
-source_x86_64=("antigravity-bypass-russia-x86_64-${pkgver}::https://github.com/vezlin1/antigravity-bypass-russia/releases/download/v${pkgver}/antigravity-bypass-russia-linux-x64")
-source_aarch64=("antigravity-bypass-russia-aarch64-${pkgver}::https://github.com/vezlin1/antigravity-bypass-russia/releases/download/v${pkgver}/antigravity-bypass-russia-linux-arm64")
+source_x86_64=("ultimate-antigravity-patcher-x86_64-${pkgver}::https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases/download/v${pkgver}/ultimate-antigravity-patcher-linux-x64")
+source_aarch64=("ultimate-antigravity-patcher-aarch64-${pkgver}::https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases/download/v${pkgver}/ultimate-antigravity-patcher-linux-arm64")
 sha256sums_x86_64=('SKIP')
 sha256sums_aarch64=('SKIP')
 
 package() {
     if [ "$CARCH" = "x86_64" ]; then
-        install -Dm755 "${srcdir}/antigravity-bypass-russia-x86_64-${pkgver}" "${pkgdir}/usr/bin/antigravity-bypass-russia"
+        install -Dm755 "${srcdir}/ultimate-antigravity-patcher-x86_64-${pkgver}" "${pkgdir}/usr/bin/ultimate-antigravity-patcher"
     elif [ "$CARCH" = "aarch64" ]; then
-        install -Dm755 "${srcdir}/antigravity-bypass-russia-aarch64-${pkgver}" "${pkgdir}/usr/bin/antigravity-bypass-russia"
+        install -Dm755 "${srcdir}/ultimate-antigravity-patcher-aarch64-${pkgver}" "${pkgdir}/usr/bin/ultimate-antigravity-patcher"
     fi
-    ln -sf /usr/bin/antigravity-bypass-russia "${pkgdir}/usr/bin/ag-bypass"
+    ln -sf /usr/bin/ultimate-antigravity-patcher "${pkgdir}/usr/bin/ag-bypass"
 }

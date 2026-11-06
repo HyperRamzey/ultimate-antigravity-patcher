@@ -53,18 +53,23 @@ impl Default for Config {
     }
 }
 
-fn user_root() -> PathBuf {
+fn user_base() -> PathBuf {
     #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA")
+    return std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::system::env::expand_env_vars("%USERPROFILE%"));
     #[cfg(not(windows))]
-    let base = crate::system::env::expand_env_vars("~").join(if cfg!(target_os = "macos") {
+    return crate::system::env::expand_env_vars("~").join(if cfg!(target_os = "macos") {
         "Library/Application Support"
     } else {
         ".config"
     });
-    base.join("AntigravityBypass").join("network")
+}
+
+/// Состояние сети читается из нового каталога, а если его нет — из каталога
+/// времен переименования: откат уже включённого обхода не должен терять конфиг.
+fn user_root() -> PathBuf {
+    crate::system::legacy::read_root(&user_base()).join("network")
 }
 
 fn user_log_roots() -> Vec<PathBuf> {
@@ -119,6 +124,13 @@ pub fn path() -> PathBuf {
 
 pub fn ensure_directory() -> Result<(), String> {
     let dir = directory();
+    // Первая запись осваивает новый каталог: старое состояние переносится в него.
+    if user_root().parent()
+        .map(|parent| dir.starts_with(parent))
+        .unwrap_or(false)
+    {
+        crate::system::legacy::adopt_root(&user_base())?;
+    }
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {

@@ -52,8 +52,8 @@ if [[ "$(id -u)" == 0 ]]; then
   exit 1
 fi
 umask 077
-cache_dir="${HOME:?}/Library/Caches/antigravity-bypass-russia/source-builds/@DIGEST@/$(uname -m)"
-engine="$cache_dir/antigravity-bypass-russia"
+cache_dir="${HOME:?}/Library/Caches/ultimate-antigravity-patcher/source-builds/@DIGEST@/$(uname -m)"
+engine="$cache_dir/ultimate-antigravity-patcher"
 hash_file="$cache_dir/engine.sha256"
 if [[ -x "$engine" && -f "$hash_file" ]]; then
   actual_hash="$(shasum -a 256 < "$engine" | awk '{print $1}')"
@@ -93,8 +93,8 @@ fi
 mkdir -- "$work_dir/source"
 tar -xzf "$work_dir/sources.tar.gz" -C "$work_dir/source"
 printf '%s\n' 'Собираю движок из включённых исходников. При первом запуске потребуется интернет для зависимостей Rust.' >&2
-"$cargo_bin" build --release --locked --bin antigravity-bypass-russia --manifest-path "$work_dir/source/Cargo.toml" --target-dir "$cache_dir/target"
-cp -- "$cache_dir/target/release/antigravity-bypass-russia" "$work_dir/engine"
+"$cargo_bin" build --release --locked --bin ultimate-antigravity-patcher --manifest-path "$work_dir/source/Cargo.toml" --target-dir "$cache_dir/target"
+cp -- "$cache_dir/target/release/ultimate-antigravity-patcher" "$work_dir/engine"
 chmod 700 "$work_dir/engine"
 shasum -a 256 < "$work_dir/engine" | awk '{print $1}' > "$work_dir/engine.sha256"
 mv -- "$work_dir/engine" "$engine"

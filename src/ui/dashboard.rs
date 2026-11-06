@@ -7,7 +7,7 @@ pub fn banner() {
     );
     println!(
         "\x1b[96m{:^69}\x1b[0m",
-        format!("ANTIGRAVITY-BYPASS-RUSSIA (v{})", env!("CARGO_PKG_VERSION"))
+        format!("ULTIMATE ANTIGRAVITY PATCHER (v{})", env!("CARGO_PKG_VERSION"))
     );
     println!(
         "\x1b[96m=====================================================================\x1b[0m"
@@ -43,6 +43,8 @@ pub fn print_dashboard() {
         component_status(status.cli_status)
     };
     status_row("Antigravity CLI:", cli);
+    let pi = pi_mode_display(status.pi_mode_status);
+    status_row("Pi-режим агента:", pi);
     let model = crate::model_status::snapshot();
     let colour = if model.warning() {
         "\x1b[93m"
@@ -87,6 +89,16 @@ mod tests {
     use crate::core::detector::SystemComponentsStatus;
     use crate::core::patcher::BinaryState;
     use std::path::PathBuf;
+
+    #[test]
+    fn pi_mode_labels_separate_partial_state_from_unknown() {
+        use crate::core::harness::HarnessState as Hs;
+        assert!(pi_mode_display(Some(Hs::On)).contains("Включён"));
+        assert!(pi_mode_display(Some(Hs::Off)).contains("Выключен"));
+        assert!(pi_mode_display(Some(Hs::PartlyOn)).contains("Частично включён"));
+        assert!(pi_mode_display(Some(Hs::Unknown)).contains("Нужна проверка"));
+        assert!(pi_mode_display(None).contains("Не найдено"));
+    }
 
     #[test]
     fn ide_display_status_reflects_patch_state() {
@@ -138,6 +150,19 @@ fn ide_display_status(status: &crate::core::detector::SystemComponentsStatus) ->
         "\x1b[92mУстановлена\x1b[0m"
     } else {
         "\x1b[90mНе найдена\x1b[0m"
+    }
+}
+
+fn pi_mode_display(
+    status: Option<crate::core::harness::HarnessState>,
+) -> &'static str {
+    use crate::core::harness::HarnessState as Hs;
+    match status {
+        Some(Hs::On) => "\x1b[92mВключён\x1b[0m",
+        Some(Hs::Off) => "\x1b[90mВыключен\x1b[0m",
+        Some(Hs::PartlyOn) => "\x1b[93mЧастично включён\x1b[0m",
+        Some(Hs::Unknown) => "\x1b[93mНужна проверка\x1b[0m",
+        None => "\x1b[90mНе найдено\x1b[0m",
     }
 }
 

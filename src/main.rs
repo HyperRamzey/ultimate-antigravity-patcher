@@ -7,8 +7,8 @@ mod ui;
 
 fn print_help() {
     println!(
-        "ANTIGRAVITY-BYPASS-RUSSIA (v{})\n\
-        Использование: antigravity-bypass-russia [КОМАНДА] [ОПЦИИ]\n\n\
+        "ULTIMATE ANTIGRAVITY PATCHER (v{})\n\
+        Использование: ultimate-antigravity-patcher [КОМАНДА] [ОПЦИИ]\n\n\
         Команды:\n\
           unlock        Включить обход (файлы приложения и DNS)\n\
           patch-files   Патч поддерживаемых файлов [необязательный путь]\n\
@@ -17,6 +17,9 @@ fn print_help() {
           diagnostics   DNS, проверка TLS/сертификата и HTTP (без входа в аккаунт)\n\
           report        Сохранить диагностику в JSON [необязательный каталог]\n\
           speed         Показать режим прямого подключения\n\
+          pi-mode       Включить Pi-режим: сократить обвязку агента [необязательный путь]\n\
+          patches         Экран точечных патчей: отметить нужные пункты\n\
+          pi-mode-off   Отключить Pi-режим, вернув директивы обвязки\n\
           rollback      Отключить обход и восстановить сохранённые настройки\n\
           status        Отображение текущего статуса системы и выход\n\n\
         Опции:\n\
@@ -74,7 +77,7 @@ fn main() {
         return;
     }
     if matches!(command, "-V" | "--version" | "version") {
-        println!("antigravity-bypass-russia v{}", env!("CARGO_PKG_VERSION"));
+        println!("ultimate-antigravity-patcher v{}", env!("CARGO_PKG_VERSION"));
         return;
     }
     if command.is_empty() && args.len() > 1 {
@@ -89,6 +92,9 @@ fn main() {
             | "speed"
             | "unlock"
             | "patch-files"
+            | "pi-mode"
+            | "pi-mode-off"
+            | "patches"
             | "dns"
             | "rollback"
             | "restore"
@@ -99,7 +105,10 @@ fn main() {
         std::process::exit(2);
     }
     if args.len()
-        > if matches!(command, "patch-files" | "rollback" | "restore" | "report") {
+        > if matches!(
+            command,
+            "patch-files" | "pi-mode" | "pi-mode-off" | "rollback" | "restore" | "report"
+        ) {
             3
         } else {
             2
@@ -132,6 +141,9 @@ fn main() {
     let ok = match command {
         "unlock" => ui::menu::handle_unlock_all(),
         "patch-files" => ui::menu::handle_patch_files_only(),
+        "pi-mode" => ui::menu::handle_pi_mode(true),
+        "pi-mode-off" => ui::menu::handle_pi_mode(false),
+        "patches" => ui::menu::handle_patch_selection(),
         "dns" => ui::menu::handle_dns_only(),
         "speed" => ui::speed::run(),
         "rollback" | "restore" => ui::menu::handle_rollback(),

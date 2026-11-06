@@ -147,7 +147,7 @@ pub fn get_user_homes() -> Vec<PathBuf> {
         }
         if let Ok(h) = std::env::var("HOME") {
             let p = PathBuf::from(h);
-            if !homes.contains(&p) && p != PathBuf::from("/var/root") && p != PathBuf::from("/root")
+            if !homes.contains(&p) && p != *"/var/root" && p != *"/root"
             {
                 homes.push(p);
             }

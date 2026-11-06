@@ -1,0 +1,606 @@
+//! Выбор точечных патчей: отмеченные пункты = желаемое состояние файлов.
+//!
+//! Файл всегда пересобирается из подтверждённого исходного эталона журнала:
+//! гейт региона накладывается plan-ом патчера, директивы обвязки — планом
+//! Pi-режима. Снятый пункт просто не накладывается, поэтому отключение любого
+//! патча возвращает ровно исходные байты этого участка. Перед записью
+//! проверяется, что все отличия текущего файла от эталона объясняются известными
+//! патчами: правки третьего рода не затираются.
+use crate::core::{
+    detector::{FoundTarget, TargetKind},
+    harness,
+    patcher,
+};
+use std::collections::BTreeSet;
+use std::fs;
+
+pub const PROFILE: &str = "patchset-v1";
+
+/// Пункт экрана выбора: гейт региона одним пунктом, каждая директива обвязки — своим.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ItemId {
+    Region,
+    Pi(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemState {
+    /// Патч включён везде, где возможен.
+    On,
+    /// Включён частично.
+    Partial,
+    /// Выключен везде.
+    Off,
+    /// В установленной версии таких участков нет.
+    Absent,
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub id: ItemId,
+    pub title: &'static str,
+    pub effect: &'static str,
+    /// Целей с таким участком в текущей установке.
+    pub available: usize,
+    /// Из них уже пропатчено.
+    pub on: usize,
+    /// Из них в исходном виде.
+    pub off: usize,
+}
+
+impl Item {
+    pub fn state(&self) -> ItemState {
+        match (self.available, self.on, self.off) {
+            (0, _, _) => ItemState::Absent,
+            (_, 0, _) => ItemState::Off,
+            (_, on, 0) if on == self.available => ItemState::On,
+            _ => ItemState::Partial,
+        }
+    }
+
+    pub fn selected(&self) -> bool {
+        self.state() != ItemState::Off && self.state() != ItemState::Absent
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub region: bool,
+    pub pi: BTreeSet<&'static str>,
+}
+
+impl Selection {
+    pub fn profile(&self) -> String {
+        let mut parts = Vec::new();
+        if self.region {
+            parts.push("region".to_string());
+        }
+        parts.extend(self.pi.iter().map(|name| (*name).to_string()));
+        if parts.is_empty() {
+            format!("{PROFILE}:clean")
+        } else {
+            format!("{PROFILE}:{}", parts.join("+"))
+        }
+    }
+}
+
+/// Желательное состояние по текущим файлам: включено то, что уже включено.
+pub fn current_selection(targets: &[FoundTarget]) -> Selection {
+    let mut selection = Selection::default();
+    for item in inventory(targets) {
+        if !item.selected() {
+            continue;
+        }
+        match item.id {
+            ItemId::Region => selection.region = true,
+            ItemId::Pi(name) => {
+                selection.pi.insert(name);
+            }
+        }
+    }
+    selection
+}
+
+/// Список пунктов с состоянием по всем целям установки.
+pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
+    let mut region = Item {
+        id: ItemId::Region,
+        title: "Гейт региона",
+        effect: "проверка региона и доступности моделей в IDE и CLI",
+        available: 0,
+        on: 0,
+        off: 0,
+    };
+    let mut pi: Vec<Item> = harness::declared_patches()
+        .into_iter()
+        .map(|stat| Item {
+            id: ItemId::Pi(stat.name),
+            title: stat.title,
+            effect: stat.effect,
+            available: 0,
+            on: 0,
+            off: 0,
+        })
+        .collect();
+    for target in targets {
+        let Ok(data) = fs::read(&target.path) else {
+            continue;
+        };
+        if let Ok(plan) = patcher::plan_region(&data, target.kind) {
+            if plan.changes + plan.existing > 0 {
+                region.available += 1;
+                // Бинарник пропатчен целиком или не пропатчен вовсе: цель = один голос.
+                region.on += usize::from(plan.existing > 0);
+                region.off += usize::from(plan.changes > 0);
+            }
+        }
+        if harness::is_supported_target(target.kind) {
+            for stat in harness::inventory(&data) {
+                if let Some(item) = pi.iter_mut().find(|item| item.id == ItemId::Pi(stat.name)) {
+                    if stat.stock + stat.patched > 0 {
+                        item.available += 1;
+                        item.on += usize::from(stat.patched > 0);
+                        item.off += usize::from(stat.stock > 0);
+                    }
+                }
+            }
+        }
+    }
+    let mut items = Vec::with_capacity(pi.len() + 1);
+    items.push(region);
+    items.extend(pi);
+    items
+}
+
+/// Результат по одной цели: число изменённых участков (0 — файл уже вdesired виде).
+pub fn apply_target(target: &FoundTarget, selection: &Selection) -> Result<usize, String> {
+    let _guard = patcher::operation_guard();
+    crate::system::fs_utils::recover_pending(&target.path)?;
+    patcher::ensure_not_symlink(&target.path)?;
+    let before = fs::read(&target.path).map_err(|e| e.to_string())?;
+    let rebuilt = rebuild(target, &before, selection)?;
+    if rebuilt.data == before {
+        return Ok(0);
+    }
+    patcher::ensure_file_closed(&target.path)?;
+    let after = patcher::prepare_for_write(&target.path, rebuilt.data, target.kind)?;
+    crate::system::journal::apply(&target.path, Some(&before), &after, &rebuilt.profile)?;
+    Ok(rebuilt.changes)
+}
+
+/// Результат пересборки: байты, которые должны лежать в файле, и цена операции.
+pub(crate) struct Rebuilt {
+    pub data: Vec<u8>,
+    /// Число диапазонов, которые действительно меняются.
+    pub changes: usize,
+    pub profile: String,
+}
+
+/// Пересборка файла из исходного эталона. Принимает байты, лежащие в файле
+/// сейчас, и возвращает байты, которые в нём должны быть при данном выборе.
+pub(crate) fn rebuild(
+    target: &FoundTarget,
+    current: &[u8],
+    selection: &Selection,
+) -> Result<Rebuilt, String> {
+    let (stock, from_journal) = stock_bytes(&target.path, current)?;
+    if !from_journal
+        && !selection.region
+        && patcher::plan_region(&stock, target.kind)
+            .is_ok_and(|plan| plan.existing > 0)
+    {
+        return Err(
+            "гейт региона пропатчен не этим инструментом и исходного эталона нет;              отключение не выполнено"
+                .into(),
+        );
+    }
+    // Право инструмента менять байты ограничено известными участками эталона.
+    let mut allowed = harness::span_positions(&stock);
+    if let Ok(plan) = patcher::plan_region(&stock, target.kind) {
+        allowed.extend(diff_ranges(&stock, &plan.data));
+    }
+    merge(&mut allowed);
+    if let Some(unknown) = diff_ranges(&stock, current)
+        .into_iter()
+        .find(|range| !covered(*range, &allowed))
+    {
+        return Err(format!(
+            "в файле есть правки вне известных патчей ({:#x}..{:#x}); выбор не применён",
+            unknown.0, unknown.1
+        ));
+    }
+    let mut data = stock;
+    if selection.region {
+        data = patcher::plan_region(&data, target.kind)?.data;
+    }
+    if harness::is_supported_target(target.kind) && !selection.pi.is_empty() {
+        data = harness::plan_selected(&data, &selection.pi)?.data;
+    }
+    if data.len() != current.len() {
+        return Err("изменён размер файла; запись отменена".into());
+    }
+    let changes = diff_ranges(current, &data).len();
+    Ok(Rebuilt {
+        data,
+        changes,
+        profile: selection.profile(),
+    })
+}
+
+/// Исходные байты файла и признак, что они взяты из журнала. Без журнала эталоном
+/// считается сам файл — но только если в нём нет пропатченных участков.
+fn stock_bytes(path: &std::path::Path, current: &[u8]) -> Result<(Vec<u8>, bool), String> {
+    if let Some(original) = crate::system::journal::verified_original(path, current)? {
+        return Ok((original, true));
+    }
+    let clean = harness::inventory(current)
+        .into_iter()
+        .all(|stat| stat.patched == 0);
+    if clean {
+        return Ok((current.to_vec(), false));
+    }
+    Err("файл пропатчен, но исходный backup не найден или не совпадает; операция отменена".into())
+}
+
+/// Отличия двух версий одного файла, слитые в диапазоны.
+pub(crate) fn diff_ranges(before: &[u8], after: &[u8]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < before.len().min(after.len()) {
+        if before[index] == after[index] {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < before.len().min(after.len()) && before[index] != after[index] {
+            index += 1;
+        }
+        ranges.push((start, index));
+    }
+    merge(&mut ranges);
+    ranges
+}
+
+fn merge(ranges: &mut Vec<(usize, usize)>) {
+    ranges.sort_unstable();
+    let mut unique: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for range in ranges.drain(..) {
+        match unique.last_mut() {
+            Some(last) if range.0 <= last.1 => last.1 = last.1.max(range.1),
+            _ => unique.push(range),
+        }
+    }
+    *ranges = unique;
+}
+
+fn covered(range: (usize, usize), allowed: &[(usize, usize)]) -> bool {
+    allowed
+        .iter()
+        .any(|known| known.0 <= range.0 && range.1 <= known.1)
+}
+
+/// Совместимость с существующим списком целей: какие цели вообще участвуют в выборе.
+pub fn is_selectable(kind: TargetKind) -> bool {
+    matches!(
+        kind,
+        TargetKind::LanguageServer | TargetKind::AgyCli | TargetKind::IdeMainJs | TargetKind::IdeAsar
+    )
+}
+
+pub fn filter_selectable(targets: &[FoundTarget]) -> Vec<FoundTarget> {
+    let mut seen = std::collections::BTreeSet::new();
+    targets
+        .iter()
+        .filter(|target| is_selectable(target.kind))
+        .filter(|target| seen.insert(target.path.clone()))
+        .cloned()
+        .collect()
+}
+
+/// Все установленные файлы с известными сигнатурами — цели экрана выбора.
+pub(crate) fn selectable_targets() -> Vec<FoundTarget> {
+    filter_selectable(
+        &crate::core::detector::find_installations()
+            .iter()
+            .flat_map(|root| crate::core::detector::find_targets_in_path(root))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Для меню: краткая подпись состояния пункта.
+pub fn state_label(state: ItemState) -> &'static str {
+    match state {
+        ItemState::On => "включён",
+        ItemState::Partial => "частично",
+        ItemState::Off => "выключен",
+        ItemState::Absent => "нет в этой версии",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::harness::fixture::{build_elf, harness_text, region_gate_x64};
+    use crate::core::{detector::TargetKind, harness::HarnessState};
+    use std::path::PathBuf;
+
+    const GATE_FIX: &[u8] = &[0xc6, 0x40, 0x08, 0x01, 0x90, 0x90];
+
+    fn target(dir: &std::path::Path, bytes: &[u8]) -> FoundTarget {
+        target_named(dir, bytes, TargetKind::LanguageServer)
+    }
+
+    fn target_named(dir: &std::path::Path, bytes: &[u8], kind: TargetKind) -> FoundTarget {
+        let name = match kind {
+            TargetKind::AgyCli => "agy",
+            _ => "language_server",
+        };
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        FoundTarget {
+            name: name.into(),
+            path,
+            kind,
+        }
+    }
+
+    fn selection_all(pi: &[&'static str]) -> Selection {
+        Selection {
+            region: true,
+            pi: pi.iter().copied().collect(),
+        }
+    }
+
+    fn all_pi() -> Vec<&'static str> {
+        harness::declared_patches()
+            .into_iter()
+            .map(|stat| stat.name)
+            .collect()
+    }
+
+    #[test]
+    fn full_selection_patches_region_and_directives_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let stock = build_elf(&region_gate_x64(), &harness_text(None));
+        let target = target(dir.path(), &stock);
+        let everything = selection_all(&all_pi());
+
+        let declared = harness::declared_patches();
+        let changed = apply_target(&target, &everything).unwrap();
+        assert!(
+            changed >= declared.len() + 1,
+            "EXPECTED гейт и все директивы, ИЗМЕНИНЕНО {changed}"
+        );
+        let patched = fs::read(&target.path).unwrap();
+        assert_eq!(patched.len(), stock.len());
+        assert!(patched.windows(GATE_FIX.len()).any(|w| w == GATE_FIX));
+        for stat in harness::inventory(&patched) {
+            assert_eq!(stat.stock, 0, "{} остался исходным", stat.name);
+            assert!(stat.patched > 0, "{} не сокращён", stat.name);
+        }
+
+        // Повторение того же выбора ничего не пишет.
+        assert_eq!(apply_target(&target, &everything).unwrap(), 0);
+
+        // Снятие директив оставляет гейт пропатченным и возвращает исходные тексты.
+        let region_only = selection_all(&[]);
+        assert!(apply_target(&target, &region_only).unwrap() > 0);
+        let after = fs::read(&target.path).unwrap();
+        let expected = {
+            let mut data = stock.clone();
+            let plan = patcher::plan_region(&data, TargetKind::LanguageServer).unwrap();
+            assert_eq!(plan.existing, 0);
+            data = plan.data;
+            data
+        };
+        assert_eq!(after, expected, "снятые директивы вернулись не к эталону");
+        assert!(after.windows(GATE_FIX.len()).any(|w| w == GATE_FIX));
+
+        // Снятый гейт возвращает файл к исходным байтам полностью.
+        assert!(apply_target(&target, &Selection::default()).unwrap() > 0);
+        assert_eq!(fs::read(&target.path).unwrap(), stock);
+    }
+
+    #[test]
+    fn partial_selection_touches_only_marked_directives() {
+        let dir = tempfile::tempdir().unwrap();
+        let stock = build_elf(&region_gate_x64(), &harness_text(None));
+        let target = target(dir.path(), &stock);
+        let chosen: &[&str] = &["tool_paranoia", "ki_check_first"];
+        apply_target(&target, &selection_all(chosen)).unwrap();
+        let data = fs::read(&target.path).unwrap();
+        for stat in harness::inventory(&data) {
+            if chosen.contains(&stat.name) {
+                assert_eq!(stat.stock, 0, "{} не сокращён", stat.name);
+                assert!(stat.patched > 0);
+            } else {
+                assert_eq!(stat.patched, 0, "{} изменён без выбора", stat.name);
+                assert!(stat.stock > 0);
+            }
+        }
+        assert_eq!(harness::state_for_data(&data), HarnessState::PartlyOn);
+    }
+
+    #[test]
+    fn inventory_tracks_the_applied_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let stock = build_elf(&region_gate_x64(), &harness_text(None));
+        let target = target(dir.path(), &stock);
+        let items = inventory(&[target.clone()]);
+        assert_eq!(items.first().unwrap().state(), ItemState::Off);
+        assert!(items.iter().all(|item| item.state() == ItemState::Off));
+
+        apply_target(&target, &selection_all(&all_pi())).unwrap();
+        let items = inventory(&[target.clone()]);
+        assert!(
+            items.iter().all(|item| item.state() == ItemState::On),
+            "{items:?}"
+        );
+        assert_eq!(
+            current_selection(&[target.clone()]).pi.len(),
+            harness::declared_patches().len()
+        );
+
+        apply_target(&target, &Selection::default()).unwrap();
+        assert!(inventory(&[target])
+            .iter()
+            .all(|item| item.state() == ItemState::Off));
+    }
+
+    /// Правки вне известных патчей переживают операцию: файл берётся как эталон
+    /// целиком, и при снятии выбора возвращается именно к нему, а не к «чистому».
+    #[test]
+    fn third_party_bytes_survive_selection_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stock = build_elf(&region_gate_x64(), &harness_text(None));
+        let spans = harness::span_positions(&stock);
+        let outside = spans.iter().map(|(start, _)| *start).min().unwrap() - 1;
+        assert!(spans
+            .iter()
+            .all(|(start, end)| !(outside >= *start && outside < *end)));
+        stock[outside] = b'X';
+        let target = target(dir.path(), &stock);
+
+        apply_target(&target, &selection_all(&all_pi())).unwrap();
+        let patched = fs::read(&target.path).unwrap();
+        assert_eq!(patched[outside], b'X', "сторонний байт затёрт патчем");
+        assert!(patched.windows(GATE_FIX.len()).any(|w| w == GATE_FIX));
+
+        apply_target(&target, &Selection::default()).unwrap();
+        assert_eq!(fs::read(&target.path).unwrap(), stock, "эталон восстановлен неточно");
+    }
+
+    /// Файл поменяли вне Инструмента после записи журнала — операцию отменяем.
+    #[test]
+    fn file_changed_behind_the_journal_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let stock = build_elf(&region_gate_x64(), &harness_text(None));
+        let target = target(dir.path(), &stock);
+        apply_target(&target, &selection_all(&all_pi())).unwrap();
+        let mut poked = fs::read(&target.path).unwrap();
+        let last = poked.len() - 1;
+        poked[last] ^= 0xFF;
+        fs::write(&target.path, &poked).unwrap();
+        let error = apply_target(&target, &Selection::default()).unwrap_err();
+        assert!(error.contains("не соответствует") || error.contains("backup"), "{error}");
+        assert_eq!(fs::read(&target.path).unwrap(), poked);
+    }
+
+    #[test]
+    fn foreign_gate_without_journal_cannot_be_deselected() {
+        let dir = tempfile::tempdir().unwrap();
+        let stock = build_elf(&region_gate_x64(), &harness_text(None));
+        let foreign = patcher::plan_region(&stock, TargetKind::LanguageServer)
+            .unwrap()
+            .data;
+        let target = target(dir.path(), &foreign);
+        let error = apply_target(&target, &Selection::default()).unwrap_err();
+        assert!(error.contains("не этим инструментом"), "{error}");
+        assert_eq!(fs::read(&target.path).unwrap(), foreign);
+        // Оставить как есть — легальная операция: файл уже соответствует выбору.
+        assert_eq!(apply_target(&target, &selection_all(&[])).unwrap(), 0);
+    }
+
+    #[test]
+    fn patched_file_with_lost_journal_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let stock = build_elf(&region_gate_x64(), &harness_text(None));
+        let target = target(dir.path(), &stock);
+        apply_target(&target, &selection_all(&all_pi())).unwrap();
+        let patched = fs::read(&target.path).unwrap();
+        let backups = PathBuf::from(format!("{}.ag-backups", target.path.display()));
+        fs::remove_dir_all(&backups).unwrap();
+        let error = apply_target(&target, &Selection::default()).unwrap_err();
+        assert!(error.contains("backup не найден"), "{error}");
+        assert_eq!(fs::read(&target.path).unwrap(), patched);
+    }
+
+    #[test]
+    fn selection_profile_names_the_marked_items() {
+        let mut selection = Selection::default();
+        assert_eq!(selection.profile(), "patchset-v1:clean");
+        selection.region = true;
+        selection.pi.insert("bash_prohibition");
+        assert_eq!(selection.profile(), "patchset-v1:region+bash_prohibition");
+    }
+
+    /// Файл интерфейса (не executable): тот же экран умеет и включать гейт,
+    /// и возвращать его к исходным байтам.
+    #[test]
+    fn ide_javascript_target_follows_the_same_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let stock = b"x.resetIsTierGCPTos(),x.isGoogleInternal;".to_vec();
+        let path = dir.path().join("main.js");
+        fs::write(&path, &stock).unwrap();
+        let target = FoundTarget {
+            name: "main.js".into(),
+            path,
+            kind: TargetKind::IdeMainJs,
+        };
+        let region = Selection {
+            region: true,
+            pi: Default::default(),
+        };
+        assert!(apply_target(&target, &region).unwrap() > 0);
+        let patched = fs::read(&target.path).unwrap();
+        assert_ne!(patched, stock);
+        assert_eq!(patched.len(), stock.len());
+        assert_eq!(apply_target(&target, &region).unwrap(), 0);
+
+        let items = inventory(&[target.clone()]);
+        assert_eq!(items.first().unwrap().state(), ItemState::On);
+        assert!(items[1..].iter().all(|item| item.state() == ItemState::Absent));
+
+        assert!(apply_target(&target, &Selection::default()).unwrap() > 0);
+        assert_eq!(fs::read(&target.path).unwrap(), stock);
+    }
+
+    /// Реальная сборка: `AGY_PI_HARNESS_FIXTURE=/путь/к/эталону`,
+    /// `AGY_PI_HARNESS_KIND=language_server|agy_cli`. Проверяет весь цикл экрана
+    /// выбора на настоящем файле: полное применение, снятие директив, полный откат.
+    #[test]
+    #[ignore = "нужен эталон установленной сборки в AGY_PI_HARNESS_FIXTURE"]
+    fn installed_build_applies_and_reverts_every_item() {
+        let path = PathBuf::from(std::env::var("AGY_PI_HARNESS_FIXTURE").unwrap());
+        let kind = match std::env::var("AGY_PI_HARNESS_KIND").as_deref() {
+            Ok("agy_cli") => TargetKind::AgyCli,
+            _ => TargetKind::LanguageServer,
+        };
+        let expected_pi = std::env::var("AGY_PI_HARNESS_SPANS")
+            .unwrap_or_else(|_| "8".into())
+            .parse::<usize>()
+            .unwrap();
+        let stock = fs::read(&path).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let target = target_named(dir.path(), &stock, kind);
+
+        let everything = selection_all(&all_pi());
+        let changed = apply_target(&target, &everything).unwrap();
+        assert!(changed >= expected_pi + 1, "изменено участков: {changed}");
+        let data = fs::read(&target.path).unwrap();
+        assert_eq!(data.len(), stock.len());
+        assert_eq!(harness::state_for_data(&data), HarnessState::On);
+        assert!(patcher::region_gate_is_patched(&data, kind));
+        assert_eq!(apply_target(&target, &everything).unwrap(), 0);
+
+        assert!(apply_target(&target, &selection_all(&[])).unwrap() > 0);
+        let data = fs::read(&target.path).unwrap();
+        assert_eq!(harness::state_for_data(&data), HarnessState::Off);
+        assert!(patcher::region_gate_is_patched(&data, kind));
+
+        assert!(apply_target(&target, &Selection::default()).unwrap() > 0);
+        assert_eq!(
+            fs::read(&target.path).unwrap(),
+            stock,
+            "полный откат не вернул исходные байты"
+        );
+    }
+
+    #[test]
+    fn diff_ranges_merges_neighbouring_changes() {
+        assert_eq!(diff_ranges(b"abcd", b"abcd"), Vec::<(usize, usize)>::new());
+        assert_eq!(diff_ranges(b"abcd", b"abXd"), vec![(2, 3)]);
+        assert_eq!(diff_ranges(b"abcd", b"abXY"), vec![(2, 4)]);
+        assert_eq!(diff_ranges(b"aaaa", b"babb"), vec![(0, 1), (2, 4)]);
+    }
+}

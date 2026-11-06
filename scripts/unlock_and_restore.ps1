@@ -4,9 +4,9 @@ $ErrorActionPreference = 'Stop'
 $engineArgs = @($args)
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $candidates = @(
-    (Join-Path $PSScriptRoot 'antigravity-bypass-russia.exe'),
-    (Join-Path $repoRoot 'target\release\antigravity-bypass-russia.exe'),
-    (Join-Path $repoRoot 'antigravity-bypass-russia.exe')
+    (Join-Path $PSScriptRoot 'ultimate-antigravity-patcher.exe'),
+    (Join-Path $repoRoot 'target\release\ultimate-antigravity-patcher.exe'),
+    (Join-Path $repoRoot 'ultimate-antigravity-patcher.exe')
 )
 if (-not (Test-Path -LiteralPath $candidates[0] -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $repoRoot 'Cargo.toml')) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
     & cargo build --release --locked --manifest-path (Join-Path $repoRoot 'Cargo.toml')

@@ -165,7 +165,7 @@ mod tests {
                 "/Users/test/.local/bin/agy".into(),
                 "/Users/test/.vscode/extensions/google.antigravity/bin/language_server_darwin_arm64".into(),
             ],
-            "/Users/test/Downloads/antigravity-bypass-russia-macos-arm64".into(),
+            "/Users/test/Downloads/ultimate-antigravity-patcher-macos-arm64".into(),
         )
     }
 
@@ -189,7 +189,7 @@ mod tests {
         let scope = scope();
         for path in [
             "",
-            "/Users/test/Downloads/antigravity-bypass-russia-macos-arm64",
+            "/Users/test/Downloads/ultimate-antigravity-patcher-macos-arm64",
             "/bin/bash",
             "/usr/bin/sudo",
             "/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",

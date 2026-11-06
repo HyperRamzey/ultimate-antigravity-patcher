@@ -110,7 +110,7 @@ fn file_plan(original: &[u8]) -> Result<Plan, String> {
     let text = std::str::from_utf8(original).map_err(|_| "resolv.conf не является UTF-8")?;
     let mut servers = Vec::new();
     let mut applied = format!(
-        "# ANTIGRAVITY-BYPASS-RUSSIA\nnameserver {}\n",
+        "# ULTIMATE ANTIGRAVITY PATCHER\nnameserver {}\n",
         super::relay::LISTEN_IP
     );
     for line in text.split_inclusive('\n') {
@@ -212,7 +212,7 @@ fn interface_index(interface: &str) -> Option<u32> {
     {
         let name = std::ffi::CString::new(interface).ok()?;
         let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
-        return (index > 0).then_some(index);
+        (index > 0).then_some(index)
     }
     #[cfg(not(target_os = "linux"))]
     {

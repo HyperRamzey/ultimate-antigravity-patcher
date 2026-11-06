@@ -93,7 +93,7 @@ context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(cert,key)
 server.socket = context.wrap_socket(server.socket, server_side=True)
 threading.Thread(target=server.serve_forever,daemon=True).start()
-config = home/'.config/AntigravityBypass/network'
+config = home/'.config/UltimateAntigravityPatcher/network'
 config.mkdir(parents=True)
 (config/'network.json').write_text(json.dumps({'doh':[], 'extra_udp':[{'name':'fixture','addresses':['127.0.0.2']}], 'disabled_providers':['geohide.ru'], 'provider_order':['fixture'], 'watch_region_errors':False,'log_roots':[]}))
 environment = dict(os.environ, SUDO_UID='65534', SUDO_USER='nobody', HOME=str(home), SSL_CERT_FILE=str(cert), SSL_CERT_DIR=str(work/'empty-certs'))
@@ -101,7 +101,7 @@ environment = dict(os.environ, SUDO_UID='65534', SUDO_USER='nobody', HOME=str(ho
 def run(*arguments, success=True):
     result = subprocess.run([str(binary), *arguments], env=environment, capture_output=True, text=True, timeout=70)
     if success and result.returncode:
-        for path in Path('/var/lib/antigravity_bypass_russia').glob('*.log'):
+        for path in Path('/var/lib/ultimate_antigravity_patcher').glob('*.log'):
             print(path.name,path.read_text()[-5000:],flush=True)
     assert (result.returncode==0)==success, (arguments,result.returncode,result.stdout,result.stderr)
     return result
@@ -142,7 +142,7 @@ assert resolv.read_bytes().endswith(b'# changed by another program\n')
 resolv.write_bytes(applied)
 run('rollback')
 assert resolv.read_bytes()==original and hosts.read_bytes()==original_hosts
-assert not Path('/var/lib/antigravity_bypass_russia/linux-dns.json').exists()
+assert not Path('/var/lib/ultimate_antigravity_patcher/linux-dns.json').exists()
 run('rollback')
 print('PASS: concurrent DNS edits block teardown; exact rollback is repeatable',flush=True)
 if args.cli_fixture:
@@ -214,7 +214,7 @@ if args.resolved_binary:
     subprocess.run(['ip','link','set','agtest0','up'],check=True)
     subprocess.run(['resolvectl','dns','agtest0','127.0.0.1'],check=True)
     subprocess.run(['resolvectl','domain','agtest0','corp.test'],check=True)
-    plan=Path('/var/lib/antigravity_bypass_russia/linux-dns.json')
+    plan=Path('/var/lib/ultimate_antigravity_patcher/linux-dns.json')
     plan.write_text(json.dumps({'servers':['127.0.0.1'],'backend':{'Resolved':{'interface':'agtest0','domains':['corp.test'],'default_route':False}}}))
     worker=subprocess.Popen([str(binary),'--dns-forwarder'],env=environment,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     time.sleep(.3)
@@ -268,5 +268,5 @@ failed=work/'failed-systemctl';failed.write_text('#!/bin/sh\necho test-manager-f
 subprocess.run(['mount','--bind',str(failed),shutil.which('systemctl')],check=True)
 run('dns',success=False)
 assert resolv.read_bytes()==original
-subprocess.run(['systemd-analyze','verify','--man=no','/etc/systemd/system/antigravity-bypass-russia.service'],check=True,capture_output=True)
+subprocess.run(['systemd-analyze','verify','--man=no','/etc/systemd/system/ultimate-antigravity-patcher.service'],check=True,capture_output=True)
 print('PASS: systemd failure is reported without switching DNS or starting a fallback worker',flush=True)

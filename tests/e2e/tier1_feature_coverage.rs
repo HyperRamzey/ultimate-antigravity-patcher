@@ -438,18 +438,18 @@ fn test_f6_03_direct_nrpt_rule_keys_naming() {
 fn test_f6_04_direct_nrpt_registry_values_spec() {
     const CONFIG_OPTIONS_DIRECT_DNS: u32 = 8;
     const NRPT_VERSION: u32 = 2;
-    const NRPT_COMMENT: &str = "ANTIGRAVITY-BYPASS-RUSSIA";
+    const NRPT_COMMENT: &str = "ULTIMATE ANTIGRAVITY PATCHER";
 
     assert_eq!(CONFIG_OPTIONS_DIRECT_DNS, 8);
     assert_eq!(NRPT_VERSION, 2);
-    assert_eq!(NRPT_COMMENT, "ANTIGRAVITY-BYPASS-RUSSIA");
+    assert_eq!(NRPT_COMMENT, "ULTIMATE ANTIGRAVITY PATCHER");
 }
 
 #[test]
 fn test_f6_05_macos_resolver_file_generation() {
     let domain = "generativelanguage.googleapis.com";
     let servers = ["111.88.96.50", "192.0.2.10"];
-    let mut content = format!("# ANTIGRAVITY-BYPASS-RUSSIA\n# {}\n", domain);
+    let mut content = format!("# ULTIMATE ANTIGRAVITY PATCHER\n# {}\n", domain);
     for s in &servers {
         content.push_str(&format!("nameserver {}\n", s));
     }
@@ -464,8 +464,8 @@ fn test_f6_05_macos_resolver_file_generation() {
 // FEATURE 7: Bandwidth-Gated Hosts File Population
 // =========================================================================
 
-pub const START_MARK: &str = "# BEGIN ANTIGRAVITY-BYPASS-RUSSIA";
-pub const END_MARK: &str = "# END ANTIGRAVITY-BYPASS-RUSSIA";
+pub const START_MARK: &str = "# BEGIN ULTIMATE ANTIGRAVITY PATCHER";
+pub const END_MARK: &str = "# END ULTIMATE ANTIGRAVITY PATCHER";
 
 pub fn strip_hosts_block(text: &str) -> String {
     let mut out = Vec::new();
@@ -492,13 +492,13 @@ pub fn strip_hosts_block(text: &str) -> String {
 
 #[test]
 fn test_f7_01_hosts_block_markers() {
-    assert_eq!(START_MARK, "# BEGIN ANTIGRAVITY-BYPASS-RUSSIA");
-    assert_eq!(END_MARK, "# END ANTIGRAVITY-BYPASS-RUSSIA");
+    assert_eq!(START_MARK, "# BEGIN ULTIMATE ANTIGRAVITY PATCHER");
+    assert_eq!(END_MARK, "# END ULTIMATE ANTIGRAVITY PATCHER");
 }
 
 #[test]
 fn test_f7_02_hosts_strip_block_integrity() {
-    let initial = "127.0.0.1 localhost\n# BEGIN ANTIGRAVITY-BYPASS-RUSSIA\n192.0.2.10 generativelanguage.googleapis.com\n# END ANTIGRAVITY-BYPASS-RUSSIA\n::1 localhost\n";
+    let initial = "127.0.0.1 localhost\n# BEGIN ULTIMATE ANTIGRAVITY PATCHER\n192.0.2.10 generativelanguage.googleapis.com\n# END ULTIMATE ANTIGRAVITY PATCHER\n::1 localhost\n";
     let stripped = strip_hosts_block(initial);
     assert_eq!(stripped, "127.0.0.1 localhost\n::1 localhost\n");
 }
@@ -554,7 +554,7 @@ fn test_f7_05_hosts_atomic_write_simulation() {
 
 #[test]
 fn test_f8_01_hosts_clean_rollback() {
-    let hosts_with_block = "127.0.0.1 localhost\n# BEGIN ANTIGRAVITY-BYPASS-RUSSIA\n192.0.2.10 cloudcode-pa.googleapis.com\n# END ANTIGRAVITY-BYPASS-RUSSIA\n";
+    let hosts_with_block = "127.0.0.1 localhost\n# BEGIN ULTIMATE ANTIGRAVITY PATCHER\n192.0.2.10 cloudcode-pa.googleapis.com\n# END ULTIMATE ANTIGRAVITY PATCHER\n";
     let cleaned = strip_hosts_block(hosts_with_block);
     assert!(!cleaned.contains(START_MARK));
     assert!(!cleaned.contains(END_MARK));
@@ -580,14 +580,14 @@ fn test_f8_02_nrpt_rules_clean_removal() {
 #[test]
 fn test_f8_03_macos_resolver_cleanup() {
     let temp = TempTestDir::new("macos_resolver");
-    let file1 = temp.write_file("generativelanguage.googleapis.com", "# ANTIGRAVITY-BYPASS-RUSSIA\nnameserver 111.88.96.50\n");
+    let file1 = temp.write_file("generativelanguage.googleapis.com", "# ULTIMATE ANTIGRAVITY PATCHER\nnameserver 111.88.96.50\n");
     let file2 = temp.write_file("custom.domain", "# OTHER\nnameserver 8.8.8.8\n");
 
     for entry in std::fs::read_dir(&temp.path).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
         if let Ok(content) = std::fs::read_to_string(&path) {
-            if content.contains("# ANTIGRAVITY-BYPASS-RUSSIA") {
+            if content.contains("# ULTIMATE ANTIGRAVITY PATCHER") {
                 let _ = std::fs::remove_file(&path);
             }
         }
@@ -750,7 +750,7 @@ fn test_f10_01_cli_help_flag() {
     let output = run_cli_command(&["--help"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "--help must exit with 0");
-    assert!(stdout.contains("ANTIGRAVITY-BYPASS-RUSSIA"));
+    assert!(stdout.contains("ULTIMATE ANTIGRAVITY PATCHER"));
     assert!(stdout.contains("unlock"));
     assert!(stdout.contains("dns"));
     assert!(stdout.contains("rollback"));
@@ -761,7 +761,7 @@ fn test_f10_02_cli_version_flag() {
     let output = run_cli_command(&["--version"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "--version must exit with 0");
-    assert!(stdout.contains("antigravity-bypass-russia v"));
+    assert!(stdout.contains("ultimate-antigravity-patcher v"));
 }
 
 #[test]

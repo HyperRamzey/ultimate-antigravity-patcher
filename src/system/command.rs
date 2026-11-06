@@ -108,10 +108,10 @@ pub fn executable(program: &str) -> io::Result<PathBuf> {
                 }
             }
         }
-        return Err(io::Error::new(
+        Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("Системная команда {program} недоступна в системных путях"),
-        ));
+        ))
     }
 }
 

@@ -18,18 +18,18 @@ parser.add_argument("--linux-only", action="store_true", help="Verify a local Li
 args = parser.parse_args()
 directory = args.directory
 payload_names = {
-    "antigravity-bypass-russia.exe",
-    "antigravity-bypass-russia-linux-x64",
-    "antigravity-bypass-russia-linux-arm64",
-    "antigravity-bypass-russia-linux-x64.deb",
+    "ultimate-antigravity-patcher.exe",
+    "ultimate-antigravity-patcher-linux-x64",
+    "ultimate-antigravity-patcher-linux-arm64",
+    "ultimate-antigravity-patcher-linux-x64.deb",
     "unlock_and_restore.ps1",
     "unlock_and_restore.sh",
     "install.sh",
 }
 if args.macos_only:
-    payload_names = {"antigravity-bypass-russia-macos-arm64", "antigravity-bypass-russia-macos-x64", "unlock_and_restore.sh"}
+    payload_names = {"ultimate-antigravity-patcher-macos-arm64", "ultimate-antigravity-patcher-macos-x64", "unlock_and_restore.sh"}
 elif args.linux_only:
-    payload_names = {"antigravity-bypass-russia-linux-x64", "antigravity-bypass-russia-linux-arm64", "antigravity-bypass-russia-linux-x64.deb", "unlock_and_restore.sh", "install.sh"}
+    payload_names = {"ultimate-antigravity-patcher-linux-x64", "ultimate-antigravity-patcher-linux-arm64", "ultimate-antigravity-patcher-linux-x64.deb", "unlock_and_restore.sh", "install.sh"}
 assert {p.name for p in directory.iterdir()} == payload_names | {"SHA256SUMS.txt"}, "Unexpected or missing distribution files"
 
 checksums = {}
@@ -43,25 +43,25 @@ for name, digest in checksums.items():
     assert hashlib.sha256((directory / name).read_bytes()).hexdigest() == digest, f"Checksum mismatch: {name}"
 
 if not args.macos_only and not args.linux_only:
-    exe = (directory / "antigravity-bypass-russia.exe").read_bytes()
+    exe = (directory / "ultimate-antigravity-patcher.exe").read_bytes()
     assert exe[:2] == b"MZ", "Windows engine is not PE"
     pe = struct.unpack_from("<I", exe, 60)[0]
     assert exe[pe:pe + 4] == b"PE\0\0" and struct.unpack_from("<H", exe, pe + 4)[0] == 0x8664, "Expected a Windows x64 engine"
-    assert exe == (args.engines / "antigravity-bypass-russia.exe").read_bytes(), "Windows engine changed during packaging"
+    assert exe == (args.engines / "ultimate-antigravity-patcher.exe").read_bytes(), "Windows engine changed during packaging"
 
-if (directory / "antigravity-bypass-russia-linux-x64").is_file():
-    elf = (directory / "antigravity-bypass-russia-linux-x64").read_bytes()
+if (directory / "ultimate-antigravity-patcher-linux-x64").is_file():
+    elf = (directory / "ultimate-antigravity-patcher-linux-x64").read_bytes()
     assert elf[:4] == b"\x7fELF", "Linux engine is not ELF"
     assert elf[4] == 2, "Expected 64-bit ELF"
     assert elf[18:20] == b"\x3e\x00", "Expected x86-64 ELF"
-    assert elf == (args.engines / "antigravity-bypass-russia-linux-x64").read_bytes(), "Linux engine changed during packaging"
+    assert elf == (args.engines / "ultimate-antigravity-patcher-linux-x64").read_bytes(), "Linux engine changed during packaging"
 
-if (directory / "antigravity-bypass-russia-linux-arm64").is_file():
-    elf = (directory / "antigravity-bypass-russia-linux-arm64").read_bytes()
+if (directory / "ultimate-antigravity-patcher-linux-arm64").is_file():
+    elf = (directory / "ultimate-antigravity-patcher-linux-arm64").read_bytes()
     assert elf[:4] == b"\x7fELF", "Linux ARM64 engine is not ELF"
     assert elf[4] == 2, "Expected 64-bit ELF"
     assert elf[18:20] == b"\xb7\x00", "Expected AArch64 ELF"
-    assert elf == (args.engines / "antigravity-bypass-russia-linux-arm64").read_bytes(), "Linux ARM64 engine changed during packaging"
+    assert elf == (args.engines / "ultimate-antigravity-patcher-linux-arm64").read_bytes(), "Linux ARM64 engine changed during packaging"
 
 launcher = directory / "unlock_and_restore.sh"
 script = launcher.read_bytes()
@@ -72,7 +72,7 @@ if not args.linux_only:
     for payload, arch, cpu in zip(payloads, ["arm64", "x64"], [0x100000C, 0x1000007]):
         engine = gzip.decompress(base64.b64decode(payload, validate=False))
         assert struct.unpack_from("<II", engine) == (0xFEEDFACF, cpu), f"Wrong Mach-O architecture: {arch}"
-        assert engine == (args.engines / f"antigravity-bypass-russia-macos-{arch}").read_bytes(), f"Embedded engine differs: {arch}"
+        assert engine == (args.engines / f"ultimate-antigravity-patcher-macos-{arch}").read_bytes(), f"Embedded engine differs: {arch}"
 
 bash = str(Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe") if os.name == "nt" else shutil.which("bash")
 assert bash, "Bash is required for launcher syntax validation"

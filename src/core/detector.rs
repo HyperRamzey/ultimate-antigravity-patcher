@@ -67,6 +67,8 @@ pub struct SystemComponentsStatus {
     pub core_status: Option<BinaryState>,
     pub ide_status: Option<BinaryState>,
     pub cli_status: Option<BinaryState>,
+    /// Состояние Pi-режима (сокращённая обвязка агента) по бинарям IDE и CLI.
+    pub pi_mode_status: Option<crate::core::harness::HarnessState>,
     pub asar_version: Option<String>,
     pub has_installations: bool,
     pub ide_installations: Vec<PathBuf>,
@@ -911,6 +913,22 @@ fn update_component_state(current: &mut Option<BinaryState>, new_state: BinarySt
     });
 }
 
+/// То же слияние, что и для бинарных состояний: неизвестное состояние липкое,
+/// а смесь «включён/выключен» по целям даёт частичное.
+fn update_pi_mode_state(
+    current: &mut Option<crate::core::harness::HarnessState>,
+    new_state: crate::core::harness::HarnessState,
+) {
+    use crate::core::harness::HarnessState as Hs;
+    *current = Some(match *current {
+        None => new_state,
+        Some(old) if old == new_state => old,
+        Some(Hs::Unknown) => Hs::Unknown,
+        Some(_) if new_state == Hs::Unknown => Hs::Unknown,
+        Some(_) => Hs::PartlyOn,
+    });
+}
+
 #[cfg(test)]
 mod detection_tests {
     use super::*;
@@ -1353,6 +1371,12 @@ fn status_for_installations(installs: &[PathBuf]) -> SystemComponentsStatus {
                 }
                 TargetKind::AgyCli => {
                     update_component_state(&mut status.cli_status, state);
+                }
+            }
+            if crate::core::harness::is_supported_target(t.kind) {
+                let pi_state = crate::core::harness::check_target_state(&t);
+                if pi_state != crate::core::harness::HarnessState::Unknown {
+                    update_pi_mode_state(&mut status.pi_mode_status, pi_state);
                 }
             }
         }

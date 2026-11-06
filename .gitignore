@@ -1,5 +1,5 @@
 # ==============================================================================
-# Git Ignore Rules for ANTIGRAVITY-BYPASS-RUSSIA
+# Git Ignore Rules for ULTIMATE ANTIGRAVITY PATCHER
 # ==============================================================================
 
 # --- Rust / Cargo ---
@@ -27,7 +27,7 @@
 *.dylib
 *.node
 *.bin
-/antigravity-bypass-russia
+/ultimate-antigravity-patcher
 /ag_dns
 
 # --- Archives ---

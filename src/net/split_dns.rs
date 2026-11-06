@@ -1,7 +1,7 @@
 //! macOS /etc/resolver files, with one transaction per normalized domain.
 use std::{collections::BTreeMap, fs, path::Path};
 
-const MARKER: &str = "# ANTIGRAVITY-BYPASS-RUSSIA";
+const MARKER: &str = "# ULTIMATE ANTIGRAVITY PATCHER";
 
 pub fn preflight(directory: &Path, domains: &[&str]) -> Result<(), String> {
     for domain in domains {

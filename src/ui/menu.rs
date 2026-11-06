@@ -2,7 +2,9 @@ use crate::core::detector::{
     find_installations, find_targets_in_path, recover_installations, recover_targets_in_path,
     FoundTarget,
 };
-use crate::core::patcher::{patch_target, restore_target};
+use crate::core::harness::{self, HarnessState};
+use crate::core::patcher::{patch_target, restore_target, PatchOutcome};
+use crate::core::patchset;
 use crate::core::v8_cache::clear_ide_v8_caches;
 use crate::net::{apply_dns_rules, remove_dns_rules};
 use crate::system::env::{display_path, expand_env_vars, mask_path};
@@ -356,6 +358,124 @@ pub fn handle_dns_only() -> bool {
     ok
 }
 
+/// Pi-режим: сокращает служебную обвязку агента в бинарях IDE и CLI.
+/// Обход региона и сетевая часть не затрагиваются; полный откат — пункт [6].
+pub fn handle_pi_mode(enable: bool) -> bool {
+    clear_screen();
+    banner();
+    println!(
+        "  {}\n",
+        if enable {
+            "ВКЛЮЧЕНИЕ PI-РЕЖИМА"
+        } else {
+            "ОТКЛЮЧЕНИЕ PI-РЕЖИМА"
+        }
+    );
+    if enable {
+        println!("  Сводим директивы обвязки агента к минимуму в духе pi.");
+        println!("  Размер файлов не меняется; обход региона остаётся включённым.\n");
+    } else {
+        println!("  Возвращаем директивы обвязки к исходным байтам из backup.");
+        println!("  Обход региона остаётся включённым.\n");
+    }
+    let ok = pi_mode_apply(enable);
+    show_result(ok);
+    pause();
+    ok
+}
+
+fn pi_mode_roots() -> Option<Vec<std::path::PathBuf>> {
+    if let Some(path) = crate::system::env::args().nth(2) {
+        let root = expand_env_vars(&path);
+        if let Err(error) = recover_targets_in_path(&root) {
+            operation_error("Не удалось восстановить прерванную запись", &error);
+            return None;
+        }
+        return Some(vec![root]);
+    }
+    if let Err(error) = recover_installations() {
+        operation_error("Не удалось восстановить прерванную запись", &error);
+        return None;
+    }
+    Some(find_installations())
+}
+
+fn pi_mode_apply(enable: bool) -> bool {
+    let roots = match pi_mode_roots() {
+        Some(roots) => roots,
+        None => return false,
+    };
+    let targets: Vec<FoundTarget> = roots
+        .iter()
+        .flat_map(|root| find_targets_in_path(root))
+        .filter(|t| harness::is_supported_target(t.kind))
+        .collect();
+    if targets.is_empty() {
+        eprintln!("  \x1b[31m✗\x1b[0m Нет целей, поддерживающих Pi-режим (языковой сервер или agy).");
+        return false;
+    }
+    let paths: Vec<_> = targets.iter().map(|t| t.path.clone()).collect();
+    let action = if enable {
+        "включению Pi-режима"
+    } else {
+        "отключению Pi-режима"
+    };
+    if !ensure_application_closed(&paths, action) {
+        return false;
+    }
+    let mut ok = true;
+    for target in &targets {
+        let result = if enable {
+            harness::apply_target(target)
+        } else {
+            harness::restore_target(target)
+        };
+        ok &= print_harness_result(target, result, enable);
+    }
+    ok
+}
+
+fn print_harness_result(
+    target: &FoundTarget,
+    result: Result<PatchOutcome, String>,
+    enable: bool,
+) -> bool {
+    let label = target_label(target);
+    match result {
+        Ok(PatchOutcome::NotApplicable) => {
+            println!("  \x1b[90m– {label}: не поддерживает Pi-режим\x1b[0m");
+            true
+        }
+        Ok(PatchOutcome::Changed(count)) => {
+            let verb = if enable {
+                "директив обвязки сокращено"
+            } else {
+                "участков обвязки восстановлено"
+            };
+            println!("  \x1b[92m✓\x1b[0m {label}: {count} {verb}");
+            true
+        }
+        Ok(PatchOutcome::AlreadyPatched) => {
+            println!("  \x1b[92m✓\x1b[0m {label}: {}", harness::state_label(HarnessState::On));
+            true
+        }
+        Ok(PatchOutcome::Restored | PatchOutcome::AlreadyStock) => {
+            println!(
+                "  \x1b[92m✓\x1b[0m {label}: {}",
+                harness::state_label(HarnessState::Off)
+            );
+            true
+        }
+        Err(error) => {
+            operation_error(
+                &format!("{label}: Pi-режим не изменён"),
+                &format!("{} ({}): {error}", target.name, target.path.display()),
+            );
+            false
+        }
+    }
+}
+
 fn check_vpn_before_setup() -> bool {
     match crate::net::preflight() {
         Ok(()) => true,
@@ -368,6 +488,166 @@ fn check_vpn_before_setup() -> bool {
         }
     }
 }
+/// Экран точечных патчей: пользователь отмечает желаемое состояние файлов.
+/// Отмеченное применяется целиком, снятое возвращается к исходным байтам из
+/// backup. Гейт региона и директивы обвязки пересобираются из одного эталона,
+/// поэтому порядок отмеченных пунктов не влияет на результат.
+pub fn handle_patch_selection() -> bool {
+    let targets = patchset::selectable_targets();
+    if targets.is_empty() {
+        eprintln!("  \x1b[31m✗\x1b[0m Нет целей для точечных патчей.");
+        pause();
+        return false;
+    }
+    let mut items = patchset::inventory(&targets);
+    let mut selection = patchset::current_selection(&targets);
+    let mut ok = true;
+    loop {
+        clear_screen();
+        banner();
+        println!("  ТОЧЕЧНЫЕ ПАТЧИ\n");
+        println!("  Отмеченное = состояние файлов после применения.");
+        println!("  Снятый пункт возвращается к исходным байтам из backup.\n");
+        for (index, item) in items.iter().enumerate() {
+            let state = item.state();
+            let mark = if selection_contains(&selection, &item.id) {
+                "\x1b[92m[✓]\x1b[0m"
+            } else {
+                "\x1b[90m[ ]\x1b[0m"
+            };
+            let note = if state == patchset::ItemState::Absent {
+                "\x1b[90mнет в этой версии\x1b[0m".to_string()
+            } else {
+                format!(
+                    "\x1b[90mв файлах: {} ({} из {})\x1b[0m",
+                    patchset::state_label(state),
+                    item.on,
+                    item.available
+                )
+            };
+            println!("  \x1b[96m[{}]\x1b[0m {} {:<24} {}", index + 1, mark, item.title, note);
+            println!("      \x1b[90m{}\x1b[0m", item.effect);
+        }
+        println!(
+            "\n  \x1b[92m[a]\x1b[0m включить все   \x1b[91m[n]\x1b[0m снять все   \x1b[96m[s]\x1b[0m применить   \x1b[90m[0]\x1b[0m назад\n"
+        );
+        let answer = prompt("Действие: ").trim().to_lowercase();
+        match answer.as_str() {
+            "" | "0" => return ok,
+            "a" => selection = full_selection(&items),
+            "n" => selection = patchset::Selection::default(),
+            "s" => {
+                ok = apply_selection(&targets, &mut items, &selection);
+                selection = patchset::current_selection(&targets);
+            }
+            other => match other.parse::<usize>() {
+                Ok(number) if (1..=items.len()).contains(&number) => {
+                    let item = &items[number - 1];
+                    if item.state() == patchset::ItemState::Absent {
+                        println!("  Такой участок в установленной версии не найден.");
+                        pause();
+                    } else {
+                        toggle_selection(&mut selection, &item.id);
+                    }
+                }
+                _ => {
+                    println!(
+                        "  Нужно число от 1 до {}, либо a, n, s или 0.",
+                        items.len()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                }
+            },
+        }
+    }
+}
+
+fn selection_contains(selection: &patchset::Selection, id: &patchset::ItemId) -> bool {
+    match id {
+        patchset::ItemId::Region => selection.region,
+        patchset::ItemId::Pi(name) => selection.pi.contains(name),
+    }
+}
+
+fn toggle_selection(selection: &mut patchset::Selection, id: &patchset::ItemId) {
+    match id {
+        patchset::ItemId::Region => selection.region = !selection.region,
+        patchset::ItemId::Pi(name) => {
+            if !selection.pi.remove(name) {
+                selection.pi.insert(name);
+            }
+        }
+    }
+}
+
+/// Всё, что доступно в установленной версии; недоступные пункты не отмечаются.
+fn full_selection(items: &[patchset::Item]) -> patchset::Selection {
+    let mut selection = patchset::Selection::default();
+    for item in items {
+        if item.state() == patchset::ItemState::Absent {
+            continue;
+        }
+        match item.id {
+            patchset::ItemId::Region => selection.region = true,
+            patchset::ItemId::Pi(name) => {
+                selection.pi.insert(name);
+            }
+        }
+    }
+    selection
+}
+
+fn apply_selection(
+    targets: &[FoundTarget],
+    items: &mut Vec<patchset::Item>,
+    selection: &patchset::Selection,
+) -> bool {
+    let paths: Vec<_> = targets.iter().map(|target| target.path.clone()).collect();
+    if !ensure_application_closed(&paths, "применению выбранных патчей") {
+        return false;
+    }
+    let mut ok = true;
+    for target in targets {
+        let label = target_label(target);
+        match patchset::apply_target(target, selection) {
+            Ok(0) => println!("  \x1b[90m– {label}: уже в выбранном состоянии\x1b[0m"),
+            Ok(count) => println!("  \x1b[92m✓\x1b[0m {label}: изменено участков — {count}"),
+            Err(error) => {
+                operation_error(
+                    &format!("{label}: выбор не применён"),
+                    &format!("{}: {error}", target.path.display()),
+                );
+                ok = false;
+            }
+        }
+    }
+    if let Err(error) = clear_ide_v8_caches() {
+        operation_error("Не удалось очистить кэш приложения", &error);
+        ok = false;
+    }
+    *items = patchset::inventory(targets);
+    println!(
+        "\n  {}",
+        if ok {
+            "\x1b[92mГотово. Файлы соответствуют выбору.\x1b[0m"
+        } else {
+            "\x1b[91mЧасть целей не изменена.\x1b[0m"
+        }
+    );
+    pause();
+    ok
+}
+
+fn target_label(target: &FoundTarget) -> &'static str {
+    use crate::core::detector::TargetKind;
+    match target.kind {
+        TargetKind::LanguageServer => "Языковой сервер Antigravity",
+        TargetKind::AgyCli => "Командная строка Antigravity",
+        TargetKind::IdeAsar => "Архив интерфейса Antigravity",
+        TargetKind::IdeMainJs => "Интерфейс Antigravity",
+    }
+}
+
 pub fn handle_manual_path() {
     let input = prompt("Путь к папке или файлу Antigravity: ");
     if input.is_empty() {
@@ -471,12 +751,11 @@ pub fn handle_rollback() -> bool {
     let mut ok = true;
     for root in installs {
         let targets = find_targets_in_path(&root);
-        if targets.is_empty() {
-            if crate::system::env::args().nth(2).is_some() {
+        if targets.is_empty()
+            && crate::system::env::args().nth(2).is_some() {
                 eprintln!("[✗] Цели для отката не найдены: {}", root.display());
                 ok = false;
             }
-        }
         for target in targets {
             ok &= print_patch_result(&target, restore_target(&target));
         }
@@ -609,9 +888,12 @@ pub fn run_app() {
         println!("  \x1b[96m[5]\x1b[0m  Проверить подключение");
         println!("  \x1b[91m[6]\x1b[0m  Отключить обход");
         println!("  [7]  Сохранить диагностику");
+        println!("  \x1b[92m[8]\x1b[0m  Включить Pi-режим агента");
+        println!("  \x1b[91m[9]\x1b[0m  Отключить Pi-режим агента");
+        println!("  \x1b[96m[10]\x1b[0m  Точечные патчи: выбрать по пунктам");
         println!("\n  [0]  Выход\n");
 
-        match prompt("Выберите действие [0-7]: ").as_str() {
+        match prompt("Выберите действие [0-10]: ").as_str() {
             "1" => {
                 handle_unlock_all();
             }
@@ -630,6 +912,15 @@ pub fn run_app() {
             }
             "7" => {
                 handle_save_diagnostics(None);
+            }
+            "8" => {
+                handle_pi_mode(true);
+            }
+            "9" => {
+                handle_pi_mode(false);
+            }
+            "10" => {
+                handle_patch_selection();
             }
             "0" => {
                 clear_screen();

@@ -44,17 +44,17 @@ with tempfile.TemporaryDirectory(prefix="ag source bundle ") as temporary:
     cargo = tools / "cargo"
     cargo.write_bytes(r'''#!/bin/bash
 set -euo pipefail
-[[ "$#" == 9 && "$1" == build && "$2" == --release && "$3" == --locked && "$4" == --bin && "$5" == antigravity-bypass-russia && "$6" == --manifest-path && "$8" == --target-dir ]] || exit 92
+[[ "$#" == 9 && "$1" == build && "$2" == --release && "$3" == --locked && "$4" == --bin && "$5" == ultimate-antigravity-patcher && "$6" == --manifest-path && "$8" == --target-dir ]] || exit 92
 [[ -f "$7" && -f "$(dirname -- "$7")/src/system/guarded_io.rs" ]] || exit 93
 id -u >> "$ABR_BUILD_LOG"
 [[ "$ABR_BUILD_EXIT" == 0 ]] || exit "$ABR_BUILD_EXIT"
 mkdir -p -- "$9/release"
-cat > "$9/release/antigravity-bypass-russia" <<'ENGINE'
+cat > "$9/release/ultimate-antigravity-patcher" <<'ENGINE'
 #!/bin/bash
 printf '%s\n' "$@"
 exit 7
 ENGINE
-chmod +x "$9/release/antigravity-bypass-russia"
+chmod +x "$9/release/ultimate-antigravity-patcher"
 '''.encode("utf-8"))
     cargo.chmod(0o755)
     environment = root / "environment.sh"
@@ -103,7 +103,7 @@ exec() {
         assert second.returncode == 7 and second.stdout.splitlines() == arguments, second
         assert (home / "build.log").read_text().splitlines() == ["501"]
         print(f"PASS: {arch}, exact argument forwarding, user build and verified cache reuse")
-        engine = next(path for path in home.rglob("antigravity-bypass-russia")
+        engine = next(path for path in home.rglob("ultimate-antigravity-patcher")
                       if path.is_file() and path.parent.name == arch)
         engine.write_bytes(b"#!/bin/bash\nexit 99\n")
         repaired = run(current)

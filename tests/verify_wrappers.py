@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix="ag wrapper ") as temporary:
     folder.mkdir()
     source = folder / "probe.rs"
     source.write_text('fn main() { for a in std::env::args().skip(1) { println!("{}", a.as_bytes().iter().map(|b| format!("{:02x}", b)).collect::<String>()); } std::process::exit(7); }')
-    binary = folder / ("antigravity-bypass-russia.exe" if os.name == "nt" else "antigravity-bypass-russia")
+    binary = folder / ("ultimate-antigravity-patcher.exe" if os.name == "nt" else "ultimate-antigravity-patcher")
     subprocess.run(["rustc", str(source), "-o", str(binary)], check=True, timeout=90)
 
     # This older adjacent repository build must never override the downloaded engine.
@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix="ag wrapper ") as temporary:
     stale_binary = stale_dir / binary.name
     subprocess.run(["rustc", str(stale_source), "-o", str(stale_binary)], check=True, timeout=90)
     if os.name == "nt":
-        shutil.copyfile(stale_binary, stale_dir / "antigravity-bypass-russia")
+        shutil.copyfile(stale_binary, stale_dir / "ultimate-antigravity-patcher")
 
     if os.name == "nt":
         wrapper = folder / "unlock_and_restore.ps1"
@@ -53,15 +53,15 @@ with tempfile.TemporaryDirectory(prefix="ag wrapper ") as temporary:
         wrapper = folder / "unlock_and_restore.sh"
         shutil.copyfile(ROOT / "scripts" / wrapper.name, wrapper)
         if os.name == "nt":
-            shutil.copyfile(binary, folder / "antigravity-bypass-russia")
+            shutil.copyfile(binary, folder / "ultimate-antigravity-patcher")
         elif os.uname().sysname == "Darwin":
             arch = "arm64" if os.uname().machine == "arm64" else "x64"
-            shutil.copyfile(binary, folder / f"antigravity-bypass-russia-macos-{arch}")
-            (folder / f"antigravity-bypass-russia-macos-{arch}").chmod(0o755)
+            shutil.copyfile(binary, folder / f"ultimate-antigravity-patcher-macos-{arch}")
+            (folder / f"ultimate-antigravity-patcher-macos-{arch}").chmod(0o755)
         elif os.uname().sysname == "Linux":
             arch = "arm64" if os.uname().machine in ("aarch64", "arm64") else "x64"
-            shutil.copyfile(binary, folder / f"antigravity-bypass-russia-linux-{arch}")
-            (folder / f"antigravity-bypass-russia-linux-{arch}").chmod(0o755)
+            shutil.copyfile(binary, folder / f"ultimate-antigravity-patcher-linux-{arch}")
+            (folder / f"ultimate-antigravity-patcher-linux-{arch}").chmod(0o755)
         result = run([bash, "-n", str(wrapper)])
         assert result.returncode == 0, result.stderr
         # Git Bash rewrites /-prefixed arguments for native programs unless disabled.
@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix="ag wrapper ") as temporary:
         source_wrapper = scripts / "unlock_and_restore.sh"
         shutil.copyfile(ROOT / "scripts" / source_wrapper.name, source_wrapper)
         (repository / "Cargo.toml").write_text("# launcher fixture\n", encoding="utf-8")
-        built_engine = repository / "target" / "release" / "antigravity-bypass-russia"
+        built_engine = repository / "target" / "release" / "ultimate-antigravity-patcher"
         built_engine.parent.mkdir(parents=True)
         engine_template = repository / "engine-template.sh"
         engine_template.write_bytes(b'#!/bin/bash\nprintf "%s\\n" "$@"\nexit 7\n')
@@ -95,8 +95,8 @@ set -euo pipefail
 id -u > "$ABR_TEST_BUILD_UID"
 rustc --version >/dev/null
 if [[ "$ABR_TEST_BUILD_EXIT" != 0 ]]; then exit "$ABR_TEST_BUILD_EXIT"; fi
-cp -- "$ABR_TEST_ENGINE" "$ABR_TEST_REPOSITORY/target/release/antigravity-bypass-russia"
-chmod +x "$ABR_TEST_REPOSITORY/target/release/antigravity-bypass-russia"
+cp -- "$ABR_TEST_ENGINE" "$ABR_TEST_REPOSITORY/target/release/ultimate-antigravity-patcher"
+chmod +x "$ABR_TEST_REPOSITORY/target/release/ultimate-antigravity-patcher"
 '''.encode("utf-8"))
         cargo_stub.chmod(0o755)
         rustc_stub = cargo_dir / "rustc"

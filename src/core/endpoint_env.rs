@@ -29,12 +29,16 @@ mod windows {
                 .collect(),
         }
     }
-    fn path() -> Result<PathBuf, String> {
-        Ok(
-            PathBuf::from(std::env::var_os("APPDATA").ok_or("APPDATA не задан")?)
-                .join("AntigravityBypassRussia")
-                .join("cli_endpoint.json"),
-        )
+    fn path(for_write: bool) -> Result<PathBuf, String> {
+        let base = PathBuf::from(std::env::var_os("APPDATA").ok_or("APPDATA не задан")?);
+        // Файл читается и из старого каталога: бекап, созданный прежней версией,
+        // должен найтись при откате.
+        let root = if for_write {
+            crate::system::legacy::adopt_root(&base).map_err(|e| e)?
+        } else {
+            crate::system::legacy::read_root(&base)
+        };
+        Ok(root.join("cli_endpoint.json"))
     }
     fn read() -> Result<Option<Value>, String> {
         let (user_hive, environment) = crate::system::user_context::environment_key();
@@ -186,7 +190,8 @@ mod windows {
         apply()
     }
     pub fn apply() -> Result<String, String> {
-        let path = path()?;
+        // Запись осваивает новый каталог: бекап из старого будет виден после переноса.
+        let path = path(true)?;
         let current = read()?;
         let modified = expected();
         if current.as_ref() == Some(&modified) {
@@ -224,7 +229,8 @@ mod windows {
         )
     }
     pub fn restore() -> Result<(), String> {
-        let path = path()?;
+        // Откат ищет бекап там, где он реально лежит, — в том числе в старом каталоге.
+        let path = path(false)?;
         let Some(backup) = load(&path)? else {
             return Ok(());
         };

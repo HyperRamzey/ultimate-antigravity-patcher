@@ -274,7 +274,7 @@ pub(super) fn network(ips: &[Ipv4Addr]) -> Value {
 pub(super) fn network(_ips: &[Ipv4Addr]) -> Value {
     let routes = command("ip", &["route"], Duration::from_secs(2))
         .map(|out| json!({"status": "ok", "output": out.trim()}))
-        .unwrap_or_else(|e| unavailable(&e));
+        .unwrap_or_else(unavailable);
     let dns = command("resolvectl", &["status"], Duration::from_secs(2))
         .or_else(|_| command("systemd-resolve", &["--status"], Duration::from_secs(2)))
         .map(|out| json!({"status": "ok", "output": out.trim()}))

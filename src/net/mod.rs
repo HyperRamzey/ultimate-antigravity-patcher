@@ -339,6 +339,11 @@ pub(super) fn flush_dns_cache() -> Result<(), String> {
     ];
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let commands: &[(&str, &[&str])] = &[];
+    // На Linux ветки push выключены cfg, там binding не должен быть mutable;
+    // на Windows и macOS он обязателен. Поэтому объявление зависит от цели.
+    #[cfg(target_os = "linux")]
+    let errors: Vec<String> = Vec::new();
+    #[cfg(not(target_os = "linux"))]
     let mut errors: Vec<String> = Vec::new();
     for (program, args) in commands {
         match crate::system::command::output(program, *args) {

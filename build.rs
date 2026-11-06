@@ -11,10 +11,10 @@ fn main() {
             }
             res.set(
                 "FileDescription",
-                "Antigravity Bypass Russia & Rollback Tool",
+                "Ultimate Antigravity Patcher & Rollback Tool",
             );
-            res.set("ProductName", "ANTIGRAVITY-BYPASS-RUSSIA");
-            res.set("OriginalFilename", "antigravity-bypass-russia.exe");
+            res.set("ProductName", "ULTIMATE ANTIGRAVITY PATCHER");
+            res.set("OriginalFilename", "ultimate-antigravity-patcher.exe");
             res.set(
                 "LegalCopyright",
                 "Copyright (c) 2026 Antigravity Contributors",

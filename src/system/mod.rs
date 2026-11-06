@@ -4,6 +4,7 @@ pub mod file_lock;
 pub mod fs_utils;
 mod guarded_io;
 pub mod journal;
+pub mod legacy;
 pub mod lock;
 #[cfg(any(target_os = "macos", test))]
 pub mod macos_shutdown;

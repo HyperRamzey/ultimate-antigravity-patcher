@@ -21,7 +21,7 @@ GitHub уже связывает это соавторство с аккаунт
 
 ```text
 rustfmt --edition 2021 --check src/main.rs build.rs
-cargo test --locked --bin antigravity-bypass-russia
+cargo test --locked --bin ultimate-antigravity-patcher
 cargo test --locked --test socket_tests
 python tests/verify_cli_profiles.py
 python tests/verify_wrappers.py
@@ -47,13 +47,13 @@ Workflow `Regression checks` запускает тесты на Windows, Apple S
 ## Тестовая сборка без публикации
 
 Workflow `Release Build`, запущенный вручную на тестовой ветке закрытого
-`antigravity-bypass-russia-dev`, собирает Windows x64, macOS ARM64 и macOS Intel.
+`ultimate-antigravity-patcher-dev`, собирает Windows x64, macOS ARM64 и macOS Intel.
 Сборки проходят нативные тесты и проверку версии. Задание `Package release
 candidate` собирает единый `.sh`, сверяет вложенные движки и контрольные суммы.
 
 Артефакт `release-candidate` содержит только:
 
-- `antigravity-bypass-russia.exe`
+- `ultimate-antigravity-patcher.exe`
 - `unlock_and_restore.ps1`
 - `unlock_and_restore.sh` с готовыми движками Intel и Apple Silicon
 - `SHA256SUMS.txt`

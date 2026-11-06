@@ -2,8 +2,8 @@
 
 Конфигурация `network.json` создаётся при настройке подключения:
 
-- Windows: `%LOCALAPPDATA%\AntigravityBypass\network\network.json`.
-- macOS: `~/Library/Application Support/AntigravityBypass/network/network.json`.
+- Windows: `%LOCALAPPDATA%\UltimateAntigravityPatcher\network\network.json`.
+- macOS: `~/Library/Application Support/UltimateAntigravityPatcher/network/network.json`.
 
 Служба читает настройки того пользователя, который включил обход. После изменения
 провайдеров повторите настройку подключения, чтобы обновить системные правила DNS,

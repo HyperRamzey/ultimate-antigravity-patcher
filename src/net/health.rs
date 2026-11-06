@@ -303,7 +303,7 @@ fn probe_hosts_with(
         let probe = Arc::clone(&probe);
         let tx = tx.clone();
         if let Err(error) = std::thread::Builder::new()
-            .name("antigravity-diagnostics".into())
+            .name("ultimate-antigravity-patcher".into())
             .spawn(move || {
                 let report =
                     probe_until(&host, started, deadline, &*resolve, &*probe, |addresses| {

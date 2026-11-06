@@ -4,8 +4,8 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-const START_MARK: &str = "# BEGIN ANTIGRAVITY-BYPASS-RUSSIA";
-const END_MARK: &str = "# END ANTIGRAVITY-BYPASS-RUSSIA";
+const START_MARK: &str = "# BEGIN ULTIMATE ANTIGRAVITY PATCHER";
+const END_MARK: &str = "# END ULTIMATE ANTIGRAVITY PATCHER";
 
 pub fn hosts_path() -> PathBuf {
     #[cfg(target_os = "windows")]

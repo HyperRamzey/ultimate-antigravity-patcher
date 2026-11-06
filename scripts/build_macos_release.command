@@ -11,7 +11,7 @@ for tool in cargo rustup python3; do
   command -v "$tool" >/dev/null || { echo "Builder prerequisite missing: $tool" >&2; exit 1; }
 done
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo test --locked --bin antigravity-bypass-russia --test socket_tests
+cargo test --locked --bin ultimate-antigravity-patcher --test socket_tests
 python3 tests/verify_macos_bundle.py
 python3 tests/verify_wrappers.py
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -21,14 +21,14 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   esac
   cargo build --release --locked --target "$target"
   case "$target" in aarch64-*) arch=arm64 ;; *) arch=x86_64 ;; esac
-  lipo -verify_arch "$arch" "target/$target/release/antigravity-bypass-russia"
-  codesign --force --sign - "target/$target/release/antigravity-bypass-russia"
-  codesign --verify --strict "target/$target/release/antigravity-bypass-russia"
+  lipo -verify_arch "$arch" "target/$target/release/ultimate-antigravity-patcher"
+  codesign --force --sign - "target/$target/release/ultimate-antigravity-patcher"
+  codesign --verify --strict "target/$target/release/ultimate-antigravity-patcher"
 done
 mkdir -p dist/macos-ready
 python3 scripts/bundle_macos_launcher.py \
-  --arm64 target/aarch64-apple-darwin/release/antigravity-bypass-russia \
-  --x64 target/x86_64-apple-darwin/release/antigravity-bypass-russia \
+  --arm64 target/aarch64-apple-darwin/release/ultimate-antigravity-patcher \
+  --x64 target/x86_64-apple-darwin/release/ultimate-antigravity-patcher \
   --output dist/macos-ready/unlock_and_restore.sh
 bash -n dist/macos-ready/unlock_and_restore.sh
 bash dist/macos-ready/unlock_and_restore.sh --version
