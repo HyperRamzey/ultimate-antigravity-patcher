@@ -96,11 +96,13 @@ pub fn apply_ranked(ranked: &[RankedHost]) -> Result<(), String> {
 fn require_complete_agent_routes(ranked: &[RankedHost]) -> Result<(), String> {
     let missing: Vec<_> = NRPT_AGENT
         .iter()
-        .filter(|host| {
-            let mut rows = ranked
-                .iter()
-                .filter(|row| super::route_health::host_name(&row.host) == **host);
-            !matches!(rows.next(), Some(row) if !row.ips.is_empty()) || rows.next().is_some()
+        .filter(|host| match route_state(ranked, host) {
+            RouteState::Verified => false,
+            // Two rows for one name would pin two leaders; never apply that.
+            RouteState::Duplicated => true,
+            RouteState::Absent | RouteState::Unrouted => {
+                !super::provider::NRPT_AGENT_OPTIONAL.contains(*host)
+            }
         })
         .copied()
         .collect();
@@ -112,6 +114,35 @@ fn require_complete_agent_routes(ranked: &[RankedHost]) -> Result<(), String> {
             missing.join(", ")
         ))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RouteState {
+    Verified,
+    Unrouted,
+    Absent,
+    Duplicated,
+}
+
+fn route_state(ranked: &[RankedHost], host: &str) -> RouteState {
+    let mut rows = ranked
+        .iter()
+        .filter(|row| super::route_health::host_name(&row.host) == host);
+    match (rows.next(), rows.next()) {
+        (Some(row), None) if !row.ips.is_empty() => RouteState::Verified,
+        (Some(_), None) => RouteState::Unrouted,
+        (None, _) => RouteState::Absent,
+        (Some(_), Some(_)) => RouteState::Duplicated,
+    }
+}
+
+/// Optional Agent names without a verified address in this scan.
+pub fn optional_unrouted(ranked: &[RankedHost]) -> Vec<&'static str> {
+    super::provider::NRPT_AGENT_OPTIONAL
+        .iter()
+        .copied()
+        .filter(|host| route_state(ranked, host) != RouteState::Verified)
+        .collect()
 }
 
 fn apply_complete_ranking(
@@ -236,7 +267,12 @@ mod tests {
         let rank = directory.path().join("proxy_rank.conf");
         fs::write(&hosts, b"previous working hosts").unwrap();
         fs::write(&rank, b"previous working ranking").unwrap();
-        for missing in 0..NRPT_AGENT.len() {
+        let required: Vec<_> = NRPT_AGENT
+            .iter()
+            .enumerate()
+            .filter(|(_, host)| !super::super::provider::NRPT_AGENT_OPTIONAL.contains(*host))
+            .collect();
+        for (missing, host) in required {
             let mut ranked = complete_ranking();
             ranked.remove(missing);
             let error = apply_complete_ranking(&ranked, || {
@@ -245,10 +281,39 @@ mod tests {
                 Ok(())
             })
             .unwrap_err();
-            assert!(error.contains(NRPT_AGENT[missing]), "{error}");
+            assert!(error.contains(host), "{error}");
             assert_eq!(fs::read(&rank).unwrap(), b"previous working ranking");
             assert_eq!(fs::read(&hosts).unwrap(), b"previous working hosts");
         }
+    }
+
+    #[test]
+    fn optional_agent_route_is_not_required_and_is_reported_as_skipped() {
+        let index = NRPT_AGENT
+            .iter()
+            .position(|host| super::super::provider::NRPT_AGENT_OPTIONAL.contains(host))
+            .expect("optional host is an agent name");
+        let mut ranked = complete_ranking();
+        ranked.remove(index);
+        assert_eq!(optional_unrouted(&ranked), vec![NRPT_AGENT[index]]);
+        let mut applied = false;
+        apply_complete_ranking(&ranked, || {
+            applied = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(applied);
+
+        // A row that carries no verified address is just as usable: nothing is
+        // pinned for it, so the setup may continue with the remaining hosts.
+        let mut empty = ranked.clone();
+        empty.push(RankedHost {
+            host: NRPT_AGENT[index].into(),
+            ips: Vec::new(),
+        });
+        assert_eq!(optional_unrouted(&empty), vec![NRPT_AGENT[index]]);
+        assert!(require_complete_agent_routes(&empty).is_ok());
+        assert!(optional_unrouted(&complete_ranking()).is_empty());
     }
 
     #[test]
@@ -257,7 +322,8 @@ mod tests {
         for index in 0..ranked.len() {
             let mut empty = ranked.clone();
             empty[index].ips.clear();
-            assert!(require_complete_agent_routes(&empty).is_err());
+            let optional = super::super::provider::NRPT_AGENT_OPTIONAL.contains(&NRPT_AGENT[index]);
+            assert_eq!(require_complete_agent_routes(&empty).is_err(), !optional);
             let mut duplicate = ranked.clone();
             duplicate.push(ranked[index].clone());
             assert!(require_complete_agent_routes(&duplicate).is_err());

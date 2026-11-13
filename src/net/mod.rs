@@ -608,6 +608,11 @@ pub fn apply_dns_rules() -> Result<NetworkSetup, String> {
     )?;
     step("Выбираем подходящее подключение");
     let ranked = crate::net::rank::discover_agent(if_index)?;
+    for host in crate::net::rank::optional_unrouted(&ranked) {
+        sub_notes.push(format!(
+            "{host}: проверенный маршрут не найден, адрес не закреплён"
+        ));
+    }
     for note in crate::net::rank::format_notes(&ranked) {
         sub_notes.push(note);
     }

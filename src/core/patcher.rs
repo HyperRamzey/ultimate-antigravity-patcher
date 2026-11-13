@@ -190,6 +190,53 @@ fn plan_x64_cli(data: &[u8], legacy_cli: bool) -> Result<Plan, String> {
     }
     let mut existing = gates.len() - changes;
     let mut hub_sites = 0;
+    let mut elig_sites = 0;
+    // The paid plan is reported through `currentTier`, while a geo-blocked
+    // free tier still lands in `ineligibleTiers`; the CLI then aborts the whole
+    // run, so this gate decides whether the patched CLI can start at all.
+    if !legacy_cli {
+        let file = object::File::parse(data).map_err(|e| e.to_string())?;
+        for section in file.sections().filter(|s| s.kind() == SectionKind::Text) {
+            let Some((start, size)) = section.file_range() else {
+                continue;
+            };
+            let start = usize::try_from(start).map_err(|_| "Некорректное смещение секции")?;
+            let end = start
+                .checked_add(usize::try_from(size).map_err(|_| "Некорректная секция")?)
+                .ok_or("Переполнение секции")?;
+            let bytes = data.get(start..end).ok_or("Секция за пределами файла")?;
+            for m in regex_cli_elig_x64_orig().find_iter(bytes) {
+                if !cli_x64_branches_share_target(m.as_bytes()) {
+                    return Err(
+                        "Проверка тарифа agy x64 ведёт в разные адреса; файл не изменён".into(),
+                    );
+                }
+            }
+        }
+        for section in file.sections().filter(|s| s.kind() == SectionKind::Text) {
+            let Some((start, size)) = section.file_range() else {
+                continue;
+            };
+            let start = usize::try_from(start).map_err(|_| "Некорректное смещение секции")?;
+            let end = start
+                .checked_add(usize::try_from(size).map_err(|_| "Некорректная секция")?)
+                .ok_or("Переполнение секции")?;
+            let bytes = output
+                .get_mut(start..end)
+                .ok_or("Секция за пределами файла")?;
+            let (stock, patched) = apply_pattern(
+                bytes,
+                regex_cli_elig_x64_orig(),
+                regex_cli_elig_x64_patched(),
+                CLI_ELIG_X64_FIX,
+                CLI_ELIG_X64_FIX_AT,
+                1,
+            )?;
+            elig_sites += stock + patched;
+            changes += stock;
+            existing += patched;
+        }
+    }
     // New IDEs run agy --hub, which also uses PersonalAuthValidator.Validate.
     // Older CLI builds may lack this gate. Keep the legacy planner byte-exact
     // for backup migration, and include both gates in the current transaction.
@@ -228,6 +275,8 @@ fn plan_x64_cli(data: &[u8], legacy_cli: bool) -> Result<Plan, String> {
         existing,
         profile: if legacy_cli {
             "agy-x64-long-v1"
+        } else if elig_sites > 0 {
+            "agy-x64-cli-hub-v4"
         } else if hub_sites > 0 {
             "agy-x64-cli-hub-v3"
         } else {
@@ -890,6 +939,44 @@ mod tests {
     }
 
     #[test]
+    fn x64_cli_forces_the_paid_tier_gate_and_rejects_ambiguous_copies() {
+        let gate =
+            b"\x48\x85\xc0\x0f\x84\x0a\x00\x00\x00\x80\x78\x08\x00\x0f\x85\x00\x00\x00\x00";
+        let elig =
+            b"\x48\x85\xc9\x0f\x84\x0a\x00\x00\x00\x80\x79\x08\x00\x0f\x85\x00\x00\x00\x00";
+        let stock = pe_fixture(&[gate.as_slice(), elig.as_slice()].concat(), 0x8664);
+        let patched = plan_binary(&stock, TargetKind::AgyCli).unwrap();
+        assert_eq!(patched.profile, "agy-x64-cli-hub-v4");
+        assert_eq!((patched.changes, patched.existing), (2, 0));
+        assert_eq!(&patched.data[512 + 19..512 + 19 + 9], &elig[..9]);
+        assert_eq!(
+            &patched.data[512 + 19 + 9..512 + 19 + 13],
+            b"\xc6\x41\x08\x01"
+        );
+        assert_eq!(
+            &patched.data[512 + 19 + 13..512 + 19 + 19],
+            &elig[13..19]
+        );
+        let again = plan_binary(&patched.data, TargetKind::AgyCli).unwrap();
+        assert_eq!((again.changes, again.existing), (0, 2));
+        assert_eq!(again.data, patched.data);
+        let twice = pe_fixture(
+            &[gate.as_slice(), elig.as_slice(), elig.as_slice()].concat(),
+            0x8664,
+        );
+        assert!(plan_binary(&twice, TargetKind::AgyCli).is_err());
+        let mut wrong_target = elig.to_vec();
+        wrong_target[15] = 1;
+        let error = plan_binary(
+            &pe_fixture(&[gate.as_slice(), wrong_target.as_slice()].concat(), 0x8664),
+            TargetKind::AgyCli,
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("разные адреса"));
+    }
+
+    #[test]
     #[ignore = "set AGY_X64_FIXTURE to an extracted official agy binary"]
     fn official_x64_cli_fixture_patches_supported_gates() {
         let path = std::path::PathBuf::from(std::env::var("AGY_X64_FIXTURE").unwrap());
@@ -908,19 +995,24 @@ mod tests {
             stock.iter().zip(&p.data).filter(|(a, b)| a != b).count()
         });
         let patched = plan_binary(&stock, TargetKind::AgyCli).unwrap();
-        assert_eq!((patched.changes, patched.existing), (gates + hub_count, 0));
+        // Builds with the paid-tier gate report `-hub-v4`; older ones predate it.
+        let elig = usize::from(patched.profile == "agy-x64-cli-hub-v4");
+        assert_eq!(
+            (patched.changes, patched.existing),
+            (gates + hub_count + elig, 0)
+        );
         assert_eq!(
             stock
                 .iter()
                 .zip(&patched.data)
                 .filter(|(a, b)| a != b)
                 .count(),
-            gates * 4 + hub_bytes
+            gates * 4 + hub_bytes + 3 * elig
         );
         let repeated = plan_binary(&patched.data, TargetKind::AgyCli).unwrap();
         assert_eq!(
             (repeated.changes, repeated.existing),
-            (0, gates + hub_count)
+            (0, gates + hub_count + elig)
         );
         assert_eq!(repeated.data, patched.data);
         // Optional artifact for live testing in a separate VM. Never overwrite
@@ -960,7 +1052,7 @@ mod tests {
             }
             assert_eq!(
                 patch_target(&target).unwrap(),
-                PatchOutcome::Changed(gates + hub_count)
+                PatchOutcome::Changed(gates + hub_count + elig)
             );
             assert_eq!(patch_target(&target).unwrap(), PatchOutcome::AlreadyPatched);
             assert_eq!(restore_target(&target).unwrap(), PatchOutcome::Restored);

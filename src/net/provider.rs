@@ -61,6 +61,21 @@ pub const NRPT_AGENT: &[&str] = &[
     "aicode.googleapis.com",
 ];
 
+/// Agent names whose verified route is best-effort.
+///
+/// `cloudcode-pa.googleapis.com` is the endpoint an unpatched client uses. The
+/// IDE (`jetski.cloudCodeUrl`) and the CLI (`CLOUD_CODE_URL`) are both switched
+/// to the daily name, so a missing route here never blocks the bypass itself.
+/// Documented fronts can also complete a valid Google handshake for the daily
+/// name and reset the bare one; demanding both would abort the whole setup on a
+/// network where every host the patched client actually calls is routable.
+pub const NRPT_AGENT_OPTIONAL: &[&str] = &["cloudcode-pa.googleapis.com"];
+
+/// Number of Agent names a complete setup must pin into `hosts`.
+pub const fn required_agent_len() -> usize {
+    NRPT_AGENT.len() - NRPT_AGENT_OPTIONAL.len()
+}
+
 /// Geohide HTTP/SNI frontends. Used when VPN makes SmartDNS skip substitution:
 /// we still TLS-probe these with Cloud Code SNI and pin whoever answers.
 /// Keep this in sync with the addresses published on geohide.ru/hosts: retired

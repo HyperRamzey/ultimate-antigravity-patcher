@@ -36,6 +36,21 @@ pub const CLI_GATE_X64_LONG_V1_PATCHED_REGEX: &str =
     r"(?s-u)\x48\x85\xc0\x90\x90\x90\x90\x90\x90\x80\x78\x08\x00\x0f\x85....";
 pub const CLI_GATE_X64_LONG_V1_FIX: &[u8] = b"\x48\x85\xc0\x90\x90\x90\x90\x90\x90";
 
+/// Tier check in `handleAuthResult.func1`: `TESTQ CX,CX` (no result), `JE`
+/// (success), `CMPB $0, 8(CX)`, `JNE` (success). It is the x64 twin of
+/// [`CLI_GATE_ARM64_FIX`]: the arm64 build forces the same flag at `[X0,#8]`,
+/// while this build keeps the flag in the response object and fails the run
+/// when the free tier is geo-blocked even though `currentTier` is paid.
+pub const CLI_ELIG_X64_ORIG_REGEX: &str =
+    r"(?s-u)\x48\x85\xc9\x0f\x84....\x80\x79\x08\x00\x0f\x85....";
+pub const CLI_ELIG_X64_PATCHED_REGEX: &str =
+    r"(?s-u)\x48\x85\xc9\x0f\x84....\xc6\x41\x08\x01\x0f\x85....";
+/// `MOVB $1, 8(CX)` replaces only the flag load. The preceding `TESTQ` leaves
+/// ZF clear on a non-nil response, so `JNE` then always takes the success path
+/// and the ineligible branch is unreachable.
+pub const CLI_ELIG_X64_FIX: &[u8] = b"\xc6\x41\x08\x01";
+pub const CLI_ELIG_X64_FIX_AT: usize = 9;
+
 #[inline]
 pub fn regex_mgr_x64_orig() -> &'static BytesRegex {
     static RE: OnceLock<BytesRegex> = OnceLock::new();
@@ -80,6 +95,16 @@ pub fn regex_cli_x64_long_patched() -> &'static BytesRegex {
 pub fn regex_cli_x64_long_v1_patched() -> &'static BytesRegex {
     static RE: OnceLock<BytesRegex> = OnceLock::new();
     RE.get_or_init(|| BytesRegex::new(CLI_GATE_X64_LONG_V1_PATCHED_REGEX).expect("Valid regex"))
+}
+#[inline]
+pub fn regex_cli_elig_x64_orig() -> &'static BytesRegex {
+    static RE: OnceLock<BytesRegex> = OnceLock::new();
+    RE.get_or_init(|| BytesRegex::new(CLI_ELIG_X64_ORIG_REGEX).expect("Valid regex"))
+}
+#[inline]
+pub fn regex_cli_elig_x64_patched() -> &'static BytesRegex {
+    static RE: OnceLock<BytesRegex> = OnceLock::new();
+    RE.get_or_init(|| BytesRegex::new(CLI_ELIG_X64_PATCHED_REGEX).expect("Valid regex"))
 }
 #[inline]
 pub fn regex_ide_js_patched() -> &'static StrRegex {

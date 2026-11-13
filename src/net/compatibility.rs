@@ -62,6 +62,10 @@ fn selected_pins(
             .collect();
         match leaders.len() {
             1 => pins.push((host, *leaders.first().unwrap())),
+            // An optional endpoint that was never ranked is not pinned by this
+            // tool: the client is switched to the daily name, so a foreign rule
+            // for the bare name does not make the hosts fallback incomplete.
+            0 if super::provider::NRPT_AGENT_OPTIONAL.contains(&host.as_str()) => {}
             0 => errors.push(format!(
                 "{host}: нет проверенного IPv4 для hosts; правило другого приложения сохранено"
             )),
@@ -217,8 +221,13 @@ mod tests {
 
     #[test]
     fn fallback_requires_each_requested_host_and_uses_only_its_leader() {
-        let one = super::super::provider::NRPT_AGENT[0];
-        let two = super::super::provider::NRPT_AGENT[1];
+        let required: Vec<_> = super::super::provider::NRPT_AGENT
+            .iter()
+            .filter(|host| !super::super::provider::NRPT_AGENT_OPTIONAL.contains(*host))
+            .take(2)
+            .copied()
+            .collect();
+        let (one, two) = (required[0], required[1]);
         let rank = [row(one, &["192.0.2.1", "192.0.2.2"]), row(two, &[])];
         assert_eq!(
             selected_pins(&[one.into(), one.to_uppercase()], &rank).unwrap(),
@@ -234,6 +243,13 @@ mod tests {
             &[row(one, &["192.0.2.1"]), row(one, &["192.0.2.2"])]
         )
         .is_err());
+        // The pre-rewrite endpoint is optional: an unpinned bare name must not
+        // fail the hosts fallback that the patched clients actually use.
+        assert!(require_agent_pins(
+            &[super::super::provider::NRPT_AGENT_OPTIONAL[0].into()],
+            &[]
+        )
+        .is_ok());
     }
 
     #[test]
