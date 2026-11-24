@@ -91,12 +91,66 @@ pub fn probe_ip(addr: SocketAddr, host: &str) -> Result<u128, String> {
 }
 
 fn probe_address(addr: SocketAddr, host: &str, deadline: Instant) -> Result<u16, String> {
-    let left = deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-        .ok_or("TCP/TLS/HTTP: общий срок проверки истёк")?;
-    let stream = TcpStream::connect_timeout(&addr, left).map_err(|e| format!("TCP: {e}"))?;
-    probe_connected(stream, host, deadline)
+    let proxy = super::proxy::from_env();
+    // When a proxy is available, reserve part of the caller's budget for it so
+    // a stalled direct dial cannot crowd out the only working route. Without a
+    // proxy the direct attempt keeps the whole deadline, as before.
+    let direct_deadline = proxy
+        .as_ref()
+        .and_then(|_| Instant::now().checked_add(PROBE_BUDGET / 2))
+        .map_or(deadline, |split| split.min(deadline));
+    let mut error = match connect(addr, direct_deadline) {
+        Ok(stream) => match probe_connected(stream, host, direct_deadline) {
+            Ok(status) => return Ok(status),
+            Err(failure) => failure,
+        },
+        Err(failure) => failure,
+    };
+    // Some SmartDNS fronts refuse a direct home connection but answer through
+    // the user's HTTP proxy. Retry only after the direct route failed; the
+    // original deadline bounds both attempts together.
+    if let Some(proxy) = proxy {
+        match super::proxy::connect_tunnel(&proxy, addr, deadline)
+            .and_then(|stream| probe_connected(stream, host, deadline))
+        {
+            Ok(status) => return Ok(status),
+            Err(failure) => error.push_str(&format!("; через прокси: {failure}")),
+        }
+    }
+    Err(error)
+}
+
+/// A substitution relay answers a share of new connections with an immediate
+/// `EHOSTUNREACH`/`ECONNREFUSED` and accepts the next one, so a single dial is
+/// not evidence that the route is dead. Only errors that cost no time are
+/// retried; a timeout still means the route lost the budget.
+fn connect(addr: SocketAddr, deadline: Instant) -> Result<TcpStream, String> {
+    let mut error = String::new();
+    for attempt in 0..3 {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or("TCP: общий срок проверки истёк")?;
+        match TcpStream::connect_timeout(&addr, left) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => {
+                let immediate = matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionRefused
+                        | std::io::ErrorKind::HostUnreachable
+                        | std::io::ErrorKind::NetworkUnreachable
+                );
+                error = format!("TCP: {e}");
+                if !immediate || attempt == 2 {
+                    break;
+                }
+                // The rejection lasts longer than the dial itself; spacing the
+                // retries apart is what lets the relay accept the next one.
+                std::thread::sleep(Duration::from_millis(250 << attempt));
+            }
+        }
+    }
+    Err(error)
 }
 
 pub fn check_ip(addr: SocketAddr, host: &str, refresh: bool) -> Result<u128, String> {

@@ -5,12 +5,14 @@ pub mod config;
 pub mod dns_https;
 pub mod doh;
 pub mod egress;
+pub mod geo;
 pub mod health;
 pub mod hosts;
 #[cfg(any(target_os = "linux", test))]
 pub mod linux_dns;
 pub mod nrpt;
 pub mod provider;
+pub mod proxy;
 pub mod rank;
 pub mod relay;
 pub mod resolver_pool;

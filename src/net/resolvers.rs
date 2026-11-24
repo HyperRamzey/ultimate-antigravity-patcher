@@ -153,24 +153,33 @@ pub fn rank_tls_v4(addrs: &[IpAddr], sni: &str) -> Vec<(Ipv4Addr, u128)> {
     if candidates.is_empty() {
         return Vec::new();
     }
-    let (tx, rx) = mpsc::channel();
-    for addr in candidates {
-        let sni = sni.to_string();
-        let tx = tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send((addr, verified_latency(SocketAddr::new(addr, 443), &sni)));
-        });
-    }
-    drop(tx);
+    // Substitution relays answer a burst of new connections by rejecting most
+    // of them for a while, so one simultaneous dial per candidate can make a
+    // healthy route look dead. Probe in small waves instead.
     let mut out = Vec::new();
-    while let Ok((addr, ms)) = rx.recv() {
-        let Some(ms) = ms else {
-            continue;
-        };
-        let IpAddr::V4(v4) = addr else {
-            continue;
-        };
-        out.push((v4, ms));
+    for (index, wave) in candidates.chunks(2).enumerate() {
+        if index > 0 {
+            thread::sleep(Duration::from_millis(150));
+        }
+        let (tx, rx) = mpsc::channel();
+        for addr in wave {
+            let sni = sni.to_string();
+            let tx = tx.clone();
+            let addr = *addr;
+            thread::spawn(move || {
+                let _ = tx.send((addr, verified_latency(SocketAddr::new(addr, 443), &sni)));
+            });
+        }
+        drop(tx);
+        while let Ok((addr, ms)) = rx.recv() {
+            let Some(ms) = ms else {
+                continue;
+            };
+            let IpAddr::V4(v4) = addr else {
+                continue;
+            };
+            out.push((v4, ms));
+        }
     }
     out.sort_by_key(|(_, ms)| *ms);
     out

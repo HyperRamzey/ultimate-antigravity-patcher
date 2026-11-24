@@ -3,6 +3,7 @@
 //! Certificate and HTTP checks run when the user enables the bypass.
 //! No scheduled rescans or model-response measurements.
 
+use std::collections::HashSet;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
@@ -34,15 +35,9 @@ pub fn discover_agent(if_index: u32) -> Result<Vec<RankedHost>, String> {
     let mut ranked = Vec::new();
     for name in NRPT_AGENT {
         let host = name.trim_start_matches('.').to_string();
-        let mut candidates = resolvers::candidate_addrs(&host, if_index)?;
-        if let Some(old) = previous.iter().find(|h| h.host == host) {
-            for (ip, _) in &old.ips {
-                let a = IpAddr::V4(*ip);
-                if !candidates.contains(&a) {
-                    candidates.push(a);
-                }
-            }
-        }
+        let current = resolvers::candidate_addrs(&host, if_index)?;
+        let mut candidates = current.clone();
+        add_previous(&mut candidates, &host, &previous);
         for seed in crate::net::provider::GEOHIDE_PROXY_V4
             .iter()
             .filter(|_| geohide_enabled)
@@ -73,6 +68,7 @@ pub fn discover_agent(if_index: u32) -> Result<Vec<RankedHost>, String> {
         if ips.is_empty() {
             continue;
         }
+        order_routes(&mut ips, &current);
         if ips.len() > MAX_FALLBACKS {
             ips.truncate(MAX_FALLBACKS);
         }
@@ -80,6 +76,34 @@ pub fn discover_agent(if_index: u32) -> Result<Vec<RankedHost>, String> {
     }
     require_complete_agent_routes(&ranked)?;
     Ok(ranked)
+}
+
+/// A SmartDNS frontend answers for every agent host, so an address the previous
+/// scan verified for one name is a legitimate candidate for the others. Each
+/// address is still re-probed with the target host's SNI before it can be
+/// pinned, so a frontend that does not serve this name is rejected anyway.
+///
+/// Without this, an address that only made it into the three older rankings
+/// (because `aicode.googleapis.com` was added later) can never be tried for
+/// `aicode`, and a provider outage at scan time leaves that name unroutable
+/// even though a working frontend is sitting in the same file.
+fn add_previous(candidates: &mut Vec<IpAddr>, host: &str, previous: &[RankedHost]) {
+    let mut push = |ip: &Ipv4Addr| {
+        let a = IpAddr::V4(*ip);
+        if !candidates.contains(&a) {
+            candidates.push(a);
+        }
+    };
+    for row in previous.iter().filter(|row| row.host == host) {
+        for (ip, _) in &row.ips {
+            push(ip);
+        }
+    }
+    for row in previous.iter().filter(|row| row.host != host) {
+        for (ip, _) in &row.ips {
+            push(ip);
+        }
+    }
 }
 
 pub fn apply_ranked(ranked: &[RankedHost]) -> Result<(), String> {
@@ -147,6 +171,28 @@ fn ranked_ips(ranked: &[RankedHost]) -> Vec<Ipv4Addr> {
         }
     }
     out
+}
+
+/// Two facts outrank latency when the leader is pinned into the hosts file:
+///
+/// * The provider's current answer describes the route it means to offer. An
+///   address carried over from an older scan may be a node that has since moved
+///   to another region or lost its role, and it must not win merely by being
+///   closer.
+/// * A relay that exits in a refused region still passes the TLS/SNI probe, but
+///   Google geolocates the request by that exit: the entitlement answer carries
+///   no plan model, and generation fails with `User location is not supported`.
+///
+/// Both stay in the list as fallbacks; neither may lead it.
+fn order_routes(ips: &mut [(Ipv4Addr, u128)], current: &[IpAddr]) {
+    let addresses: Vec<_> = ips.iter().map(|(ip, _)| *ip).collect();
+    let refused = super::geo::refused_exits(&addresses);
+    order_candidates(ips, &refused, current);
+}
+
+fn order_candidates(ips: &mut [(Ipv4Addr, u128)], refused: &HashSet<Ipv4Addr>, current: &[IpAddr]) {
+    // Stable sort: latency order is preserved inside each group.
+    ips.sort_by_key(|(ip, _)| (refused.contains(ip), !current.contains(&IpAddr::V4(*ip))));
 }
 
 fn apply_hosts(ranked: &[RankedHost]) -> Result<(), String> {
@@ -227,6 +273,53 @@ mod tests {
                 ips: vec![(Ipv4Addr::new(192, 0, 2, index as u8 + 1), 10)],
             })
             .collect()
+    }
+
+    #[test]
+    fn a_frontend_verified_for_another_agent_host_is_a_candidate() {
+        let previous = vec![
+            RankedHost {
+                host: "daily-cloudcode-pa.googleapis.com".into(),
+                ips: vec![(Ipv4Addr::new(31, 58, 216, 201), 100)],
+            },
+            RankedHost {
+                host: "aicode.googleapis.com".into(),
+                ips: vec![(Ipv4Addr::new(5, 175, 161, 3), 200)],
+            },
+        ];
+        let mut candidates = Vec::new();
+        add_previous(&mut candidates, "aicode.googleapis.com", &previous);
+        // The name's own address stays first, so a still-working leader keeps
+        // its place ahead of the borrowed fallbacks.
+        assert_eq!(
+            candidates,
+            vec![
+                IpAddr::V4(Ipv4Addr::new(5, 175, 161, 3)),
+                IpAddr::V4(Ipv4Addr::new(31, 58, 216, 201)),
+            ]
+        );
+        add_previous(&mut candidates, "aicode.googleapis.com", &previous);
+        assert_eq!(candidates.len(), 2, "дубликаты не добавляются");
+    }
+
+    #[test]
+    fn a_stale_or_refused_relay_never_outranks_the_provider_answer() {
+        let nl = Ipv4Addr::new(31, 58, 216, 201);
+        let ru = Ipv4Addr::new(31, 31, 207, 68);
+        let mut ips = [
+            (ru, 239),                           // carried over, refused region, fastest
+            (nl, 331),                           // what the provider answers now
+            (Ipv4Addr::new(5, 175, 161, 3), 90), // carried over, accepted region
+        ];
+        let refused = HashSet::from([ru]);
+        let current = [IpAddr::V4(nl)];
+        order_candidates(&mut ips, &refused, &current);
+        assert_eq!(ips[0], (nl, 331));
+        // A carried-over relay outside a refused region still beats a refused
+        // one, so a dead provider answer does not promote a location refusal.
+        assert_eq!(ips[1], (Ipv4Addr::new(5, 175, 161, 3), 90));
+        assert_eq!(ips[2], (ru, 239));
+        assert_eq!(ips.len(), 3, "ничего не выбрасывается");
     }
 
     #[test]

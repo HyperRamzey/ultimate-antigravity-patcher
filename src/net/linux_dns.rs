@@ -144,9 +144,41 @@ fn file_plan(original: &[u8]) -> Result<Plan, String> {
 }
 
 pub fn prepare(if_index: u32) -> Result<(), String> {
-    if let Some(plan) = read_plan()? {
-        return validate_current(&plan);
+    let Some(plan) = read_plan()? else {
+        return prepare_fresh(if_index);
+    };
+    match validate_current(&plan) {
+        Ok(()) => Ok(()),
+        Err(conflict) if stale_plan_blocks_setup(applied(&plan)) => Err(conflict),
+        // Our override is not in place, so the saved baseline is stale:
+        // NetworkManager or a DHCP renewal rewrote the resolver settings after
+        // the plan was recorded. Refusing here made the bypass impossible to
+        // enable until the file happened to return to its old bytes. Adopt the
+        // current settings instead; the journal backs them up, so rollback
+        // still restores what the user actually had.
+        Err(_) => prepare_fresh(if_index),
     }
+}
+
+/// A stored plan is authoritative only while its own override is in effect.
+/// Otherwise a difference belongs to another program and becomes the baseline.
+fn stale_plan_blocks_setup(applied: Result<bool, String>) -> bool {
+    matches!(applied, Ok(true))
+}
+
+/// True when the recorded plan is the one currently in effect.
+fn applied(plan: &Plan) -> Result<bool, String> {
+    match &plan.backend {
+        Backend::File { applied, .. } => {
+            Ok(fs::read("/etc/resolv.conf").map_err(|e| e.to_string())? == *applied)
+        }
+        Backend::Resolved { interface, .. } => {
+            Ok(values("dns", interface)? == [super::relay::LISTEN_IP])
+        }
+    }
+}
+
+fn prepare_fresh(if_index: u32) -> Result<(), String> {
     let plan = if if_index > 0 && run(&["status".into(), if_index.to_string()]).is_ok() {
         let servers = values("dns", if_index)?
             .iter()
@@ -300,6 +332,12 @@ pub fn remove() -> Result<(), String> {
     let Some(plan) = read_plan()? else {
         return Ok(());
     };
+    // A stale plan whose override is no longer in effect has nothing to
+    // restore: dropping it is the rollback. Keeping the error here would leave
+    // the service enabled with no way to finish the removal.
+    if validate_current(&plan).is_err() && !matches!(applied(&plan), Ok(true)) {
+        return fs::remove_file(state_path()).map_err(|e| e.to_string());
+    }
     validate_current(&plan)?;
     match &plan.backend {
         Backend::File { original, .. } => {
@@ -389,6 +427,21 @@ fn forward(query: &[u8], server: SocketAddr) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_stale_plan_blocks_setup_only_while_our_override_is_active() {
+        // Our DNS override is in place and someone else changed the file: a
+        // real conflict, keep the recorded baseline and refuse.
+        assert!(stale_plan_blocks_setup(Ok(true)));
+        // Our override is gone (NetworkManager rewrote the file): the saved
+        // baseline is stale, so setup re-snapshots instead of refusing.
+        assert!(!stale_plan_blocks_setup(Ok(false)));
+        // An unreadable state must not be treated as a conflict; re-preparing
+        // will report the real error.
+        assert!(!stale_plan_blocks_setup(
+            Err("resolvectl недоступен".into())
+        ));
+    }
+
     #[test]
     fn resolver_plan_keeps_search_and_options_and_rejects_loops() {
         let original = b"# custom DNS\nsearch corp.test\nnameserver 192.0.2.1\nnameserver 2001:db8::53\noptions ndots:2\n";
