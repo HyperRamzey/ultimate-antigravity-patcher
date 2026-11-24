@@ -36,6 +36,21 @@ pub const CLI_GATE_X64_LONG_V1_PATCHED_REGEX: &str =
     r"(?s-u)\x48\x85\xc0\x90\x90\x90\x90\x90\x90\x80\x78\x08\x00\x0f\x85....";
 pub const CLI_GATE_X64_LONG_V1_FIX: &[u8] = b"\x48\x85\xc0\x90\x90\x90\x90\x90\x90";
 
+/// agy 1.5.x added a second eligibility gate with the same shape as the first
+/// one but comparing the object in `%rcx`. Patching the `%rax` gate leaves this
+/// one intact, so the CLI still aborts a turn with "Eligibility check failed".
+/// Here both branches of the gate jump to the same healthy address, unlike the
+/// first gate where they differ by ten bytes.
+pub const CLI_GATE2_X64_ORIG_REGEX: &str =
+    r"(?s-u)\x48\x85\xc9\x0f\x84....\x80\x79\x08\x00\x0f\x85....";
+/// Same rule as above: drop only the flag load. With a non-null pointer the
+/// preceding `test %rcx, %rcx` leaves ZF clear, so `jne` reaches the healthy
+/// path and the ineligible branch is never taken.
+pub const CLI_GATE2_X64_PATCHED_REGEX: &str =
+    r"(?s-u)\x48\x85\xc9\x0f\x84....\x90\x90\x90\x90\x0f\x85....";
+pub const CLI_GATE2_X64_FIX: &[u8] = b"\x90\x90\x90\x90";
+pub const CLI_GATE2_X64_FIX_AT: usize = 9;
+
 #[inline]
 pub fn regex_mgr_x64_orig() -> &'static BytesRegex {
     static RE: OnceLock<BytesRegex> = OnceLock::new();
@@ -80,6 +95,16 @@ pub fn regex_cli_x64_long_patched() -> &'static BytesRegex {
 pub fn regex_cli_x64_long_v1_patched() -> &'static BytesRegex {
     static RE: OnceLock<BytesRegex> = OnceLock::new();
     RE.get_or_init(|| BytesRegex::new(CLI_GATE_X64_LONG_V1_PATCHED_REGEX).expect("Valid regex"))
+}
+#[inline]
+pub fn regex_cli_x64_gate2_orig() -> &'static BytesRegex {
+    static RE: OnceLock<BytesRegex> = OnceLock::new();
+    RE.get_or_init(|| BytesRegex::new(CLI_GATE2_X64_ORIG_REGEX).expect("Valid regex"))
+}
+#[inline]
+pub fn regex_cli_x64_gate2_patched() -> &'static BytesRegex {
+    static RE: OnceLock<BytesRegex> = OnceLock::new();
+    RE.get_or_init(|| BytesRegex::new(CLI_GATE2_X64_PATCHED_REGEX).expect("Valid regex"))
 }
 #[inline]
 pub fn regex_ide_js_patched() -> &'static StrRegex {

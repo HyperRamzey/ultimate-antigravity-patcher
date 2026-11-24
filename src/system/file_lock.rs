@@ -340,6 +340,46 @@ fn parse_lsof(
     Ok(result)
 }
 
+/// The document portal and gvfs, and only those: they are mounted at a path
+/// built from a numeric uid, so anything else claiming that shape is not one.
+#[cfg(any(target_os = "linux", test))]
+fn is_fuse_portal(filesystem: &str, mount: &str) -> bool {
+    let directory = match filesystem {
+        "fuse.portal" => "doc",
+        "fuse.gvfsd-fuse" => "gvfs",
+        _ => return false,
+    };
+    let Some(uid) = mount
+        .strip_prefix("/run/user/")
+        .and_then(|rest| rest.strip_suffix(&format!("/{directory}")))
+    else {
+        return false;
+    };
+    !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) && uid.parse::<u32>().is_ok()
+}
+
+/// An AppImage extracts itself into `<tmp>/.mount_<name>XXXXXX`, and lsof names
+/// such a filesystem after the AppImage file itself, so only the mount point
+/// says what kind of mount it is.
+#[cfg(any(target_os = "linux", test))]
+fn is_appimage_mount(filesystem: &str, mount: &str) -> bool {
+    if !filesystem.starts_with("fuse.") {
+        return false;
+    }
+    let path = std::path::Path::new(mount);
+    if !path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(".mount_"))
+    {
+        return false;
+    }
+    // The runtime mounts inside the temp directory, wherever TMPDIR points it.
+    path.parent().is_some_and(|parent| {
+        parent == std::env::temp_dir()
+            || parent.file_name().is_some_and(|name| name == "tmp")
+    })
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn linux_lsof_stderr_is_safe(stderr: &str, paths: &[PathBuf]) -> bool {
     let mut incomplete_expected = false;
@@ -358,19 +398,11 @@ fn linux_lsof_stderr_is_safe(stderr: &str, paths: &[PathBuf]) -> bool {
         else {
             return false;
         };
-        let directory = match filesystem {
-            "fuse.portal" => "doc",
-            "fuse.gvfsd-fuse" => "gvfs",
-            _ => return false,
-        };
-        let Some(uid) = mount
-            .strip_prefix("/run/user/")
-            .and_then(|path| path.strip_suffix(&format!("/{directory}")))
-        else {
-            return false;
-        };
-        if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) || uid.parse::<u32>().is_err()
-        {
+        // Two kinds of unstatable FUSE mount are worth ignoring at all: the
+        // per-user desktop portals and an AppImage's own runtime mount. Every
+        // other stat() failure stays fatal, and both kinds still have to be
+        // unrelated to the targets, checked below.
+        if !is_fuse_portal(filesystem, mount) && !is_appimage_mount(filesystem, mount) {
             return false;
         }
         // These desktop mounts are unrelated only when every target can be
@@ -514,8 +546,29 @@ mod mac_lock_tests {
                         lsof: WARNING: can't stat() fuse.gvfsd-fuse file system /run/user/1000/gvfs\n\
                         Output information may be incomplete.";
         assert!(super::linux_lsof_stderr_is_safe(warnings, &paths));
+        // An unrelated AppImage runtime mount breaks stat() the same way, on a
+        // path chosen by the desktop's TMPDIR rather than /run/user.
+        let appimage = "lsof: WARNING: can't stat() fuse.SCSKiller-x86_64.AppImage \
+                        file system /tmp/.mount_SCSKilonOhJn\n\
+                        Output information may be incomplete.\n\
+                        lsof: WARNING: can't stat() fuse.My Tool-x86_64.AppImage \
+                        file system /mnt/aosp/tmp/.mount_MyToolaaaa\n\
+                        Output information may be incomplete.";
+        assert!(super::linux_lsof_stderr_is_safe(appimage, &paths));
+        assert!(super::linux_lsof_stderr_is_safe(
+            &format!("{warnings}\n{appimage}"),
+            &paths
+        ));
+        assert!(!super::linux_lsof_stderr_is_safe(
+            appimage,
+            &[PathBuf::from("/tmp/.mount_SCSKilonOhJn/agy")]
+        ));
+        assert!(!super::linux_lsof_stderr_is_safe(appimage, &[]));
         for stderr in [
-            "lsof: WARNING: can't stat() ext4 file system /opt",
+            "lsof: WARNING: can't stat() ext4 file system /tmp/.mount_app",
+            "lsof: WARNING: can't stat() fuse.sshfs file system /home/user/.mount_app",
+            "lsof: WARNING: can't stat() fuse.squashfuse file system /tmp/mount_app",
+            "lsof: WARNING: can't stat() fuse.sshfs file system /run/user/1000/gvfs",
             "lsof: WARNING: can't stat() fuse.sshfs file system /run/user/1000/gvfs",
             "lsof: WARNING: can't stat() fuse.portal file system /opt/doc",
             "lsof: WARNING: can't stat() fuse.portal file system /run/user/invalid/doc",

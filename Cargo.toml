@@ -39,9 +39,15 @@ windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_Window
 [target.'cfg(windows)'.build-dependencies]
 winres = { version = "0.1", default-features = false }
 
+# Форма оптимизации как в makepkg для Rust (см. /etc/makepkg.conf.d/rust.conf):
+# opt-level=3, ThinLTO и один codegen-единица. Архитектурный уровень задаёт не
+# этот файл, а сборка: scripts/release-microarch.sh делает x86-64-v2 и x86-64-v3
+# вместо native, чтобы бинарник не требовал процессора сборщика. Разархивировать
+# бинарник оставляет makepkg (CARGO_PROFILE_RELEASE_STRIP=none); релиз Архива
+# режет сам, поэтому strip здесь включён.
 [profile.release]
-opt-level = "z"
-lto = "fat"
+opt-level = 3
+lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true

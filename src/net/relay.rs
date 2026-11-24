@@ -3,7 +3,7 @@ use crate::net::resolvers;
 use std::fs;
 use std::io::Write;
 use std::net::{Ipv4Addr, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -187,7 +187,30 @@ pub fn detach_console() {
 }
 
 pub fn log_dir() -> PathBuf {
-    crate::system::service::install_dir()
+    let current = crate::system::service::install_dir();
+    let legacy = crate::system::service::legacy_install_dir();
+    // Дополняем новое состояние старым один раз за процесс: log_dir вызывается
+    // и в цикле наблюдателя, и в горячем пути форвардера.
+    static MERGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    MERGED.get_or_init(|| {
+        if legacy.is_dir() {
+            let _ = crate::system::legacy::adopt_state(&legacy, &current);
+        }
+    });
+    choose_state_dir(&current, &legacy)
+}
+
+/// Новый каталог службы приоритетен; если его нет (или его нельзя создать), а
+/// старый есть — читаем старый, чтобы машина не осталась без состояния после
+/// переименования.
+pub(crate) fn choose_state_dir(current: &Path, legacy: &Path) -> PathBuf {
+    if current.is_dir() {
+        current.to_path_buf()
+    } else if legacy.is_dir() {
+        legacy.to_path_buf()
+    } else {
+        current.to_path_buf()
+    }
 }
 
 pub fn upstream_conf_path() -> PathBuf {
@@ -516,6 +539,66 @@ pub fn local_dns_available() -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_dir_prefers_new_after_merging_legacy_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("new");
+        let legacy = dir.path().join("old");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("proxy_rank.conf"), b"first").unwrap();
+        fs::write(legacy.join("ag_dns"), b"binary").unwrap();
+        // Так делает log_dir: один раз дополняет новое старым, затем выбирает.
+        crate::system::legacy::adopt_state(&legacy, &current).unwrap();
+        assert_eq!(choose_state_dir(&current, &legacy), current);
+        assert_eq!(fs::read(current.join("proxy_rank.conf")).unwrap(), b"first");
+        assert!(!current.join("ag_dns").exists());
+
+        // Перенос идемпотентен: новое состояние не перетирается старым.
+        fs::write(current.join("proxy_rank.conf"), b"newer").unwrap();
+        crate::system::legacy::adopt_state(&legacy, &current).unwrap();
+        assert_eq!(fs::read(current.join("proxy_rank.conf")).unwrap(), b"newer");
+        assert!(legacy.join("proxy_rank.conf").exists(), "исходник удалён");
+    }
+
+    #[test]
+    fn state_dir_merges_missing_legacy_files_into_an_existing_directory() {
+        // Тот случай, на котором спотыкается подбор маршрутов: новый каталог
+        // уже есть (в нём есть iface.conf), а рейтинг остался в старом.
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("new");
+        let legacy = dir.path().join("old");
+        fs::create_dir_all(&current).unwrap();
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(current.join("iface.conf"), b"2").unwrap();
+        fs::write(legacy.join("proxy_rank.conf"), b"ranked").unwrap();
+        fs::write(legacy.join("linux-dns.json"), b"{\"dns\":1}").unwrap();
+        crate::system::legacy::adopt_state(&legacy, &current).unwrap();
+
+        assert_eq!(choose_state_dir(&current, &legacy), current);
+        assert_eq!(fs::read(current.join("proxy_rank.conf")).unwrap(), b"ranked");
+        assert_eq!(fs::read(current.join("linux-dns.json")).unwrap(), b"{\"dns\":1}");
+        assert_eq!(fs::read(current.join("iface.conf")).unwrap(), b"2");
+    }
+
+    #[test]
+    fn state_dir_reads_legacy_when_the_new_one_cannot_be_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("old");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("iface.conf"), b"2").unwrap();
+        // Новый «каталог» занят файлом — создать каталог нельзя, читаем старый.
+        let blocked = dir.path().join("new");
+        fs::write(&blocked, b"not a directory").unwrap();
+        assert_eq!(choose_state_dir(&blocked, &legacy), legacy);
+
+        // И там и там пусто — ждём новый, как до первого включения.
+        let absent = dir.path().join("fresh");
+        assert_eq!(
+            choose_state_dir(&absent, &dir.path().join("no-legacy")),
+            absent
+        );
+    }
 
     #[cfg(windows)]
     #[test]

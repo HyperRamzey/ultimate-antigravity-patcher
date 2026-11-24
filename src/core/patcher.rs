@@ -1,5 +1,6 @@
 use crate::core::{
     detector::{is_agy_cli_name, FoundTarget, TargetKind},
+    harness::{self, HarnessState},
     opcodes::*,
 };
 use crate::system::journal;
@@ -116,6 +117,67 @@ fn cli_x64_branches_share_target(bytes: &[u8]) -> bool {
     i64::from(je) == i64::from(jne) + 10
 }
 
+/// У второго гейта оба перехода исполняются с разной длиной, поэтому их цели
+/// совпадают ровно при `je + 9 == jne + 19`. Расхождение означает, что байты
+/// похожи на гейт, но им не являются, и трогать файл нельзя.
+fn cli_x64_gate2_branches_share_target(bytes: &[u8]) -> bool {
+    if bytes.len() != 19 {
+        return false;
+    }
+    let je = i64::from(i32::from_le_bytes(bytes[5..9].try_into().unwrap()));
+    let jne = i64::from(i32::from_le_bytes(bytes[15..19].try_into().unwrap()));
+    je + 9 == jne + 19
+}
+
+/// Пересборка гейтов из эталона обязана сохранить Pi-режим, если он был включён
+/// в файле до записи: директивы лежат в read-only данных и к гейтам отношения
+/// не имеют. Если директивы не помещаются, план остаётся только с гейтами: файл
+/// не портится, а состояние честно покажет «частично включён».
+fn preserve_pi_mode(plan: &mut Plan, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    if let Ok(directives) = harness::plan(&plan.data) {
+        plan.changes += directives.changes;
+        plan.data = directives.data;
+    }
+}
+
+/// Положения второго гейта доступности x64 в машинных секциях. Файлы до 1.5.x
+/// его не содержат, поэтому отсутствие — норма, а два совпадения — отказ.
+fn x64_cli_gate2_offsets(data: &[u8]) -> Result<(Vec<usize>, Vec<usize>), String> {
+    let file = object::File::parse(data).map_err(|e| e.to_string())?;
+    let mut stock = Vec::new();
+    let mut patched = Vec::new();
+    for section in file.sections().filter(|s| s.kind() == SectionKind::Text) {
+        let Some((start, size)) = section.file_range() else {
+            continue;
+        };
+        let start = usize::try_from(start).map_err(|_| "Некорректное смещение секции")?;
+        let end = start
+            .checked_add(usize::try_from(size).map_err(|_| "Некорректная секция")?)
+            .ok_or("Переполнение секции")?;
+        let bytes = data
+            .get(start..end)
+            .ok_or("Секция за пределами файла")?;
+        for (pattern, sink) in [
+            (regex_cli_x64_gate2_orig(), &mut stock),
+            (regex_cli_x64_gate2_patched(), &mut patched),
+        ] {
+            for matched in pattern.find_iter(bytes) {
+                if !cli_x64_gate2_branches_share_target(matched.as_bytes()) {
+                    return Err(
+                        "Переходы проверки доступности agy-x64 ведут в разные адреса; файл не изменён"
+                            .into(),
+                    );
+                }
+                sink.push(start + matched.start());
+            }
+        }
+    }
+    Ok((stock, patched))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum X64GateState {
     Stock,
@@ -190,6 +252,7 @@ fn plan_x64_cli(data: &[u8], legacy_cli: bool) -> Result<Plan, String> {
     }
     let mut existing = gates.len() - changes;
     let mut hub_sites = 0;
+    let mut gate2_sites = 0;
     // New IDEs run agy --hub, which also uses PersonalAuthValidator.Validate.
     // Older CLI builds may lack this gate. Keep the legacy planner byte-exact
     // for backup migration, and include both gates in the current transaction.
@@ -221,6 +284,25 @@ fn plan_x64_cli(data: &[u8], legacy_cli: bool) -> Result<Plan, String> {
         if hub_sites > 1 {
             return Err("Неоднозначная проверка авторизации agy --hub; файл не изменён".into());
         }
+        let (gate2_stock, gate2_patched) = x64_cli_gate2_offsets(data)?;
+        if gate2_stock.len() + gate2_patched.len() > 1 {
+            return Err("Неоднозначная проверка доступности agy-x64; файл не изменён".into());
+        }
+        for offset in &gate2_stock {
+            let at = offset
+                .checked_add(CLI_GATE2_X64_FIX_AT)
+                .ok_or("Смещение патча переполнено")?;
+            let end = at
+                .checked_add(CLI_GATE2_X64_FIX.len())
+                .ok_or("Длина патча переполнена")?;
+            output
+                .get_mut(at..end)
+                .ok_or("Патч выходит за пределы секции")?
+                .copy_from_slice(CLI_GATE2_X64_FIX);
+        }
+        changes += gate2_stock.len();
+        existing += gate2_patched.len();
+        gate2_sites = gate2_stock.len() + gate2_patched.len();
     }
     Ok(Plan {
         data: output,
@@ -228,6 +310,10 @@ fn plan_x64_cli(data: &[u8], legacy_cli: bool) -> Result<Plan, String> {
         existing,
         profile: if legacy_cli {
             "agy-x64-long-v1"
+        } else if gate2_sites > 0 && hub_sites > 0 {
+            "agy-x64-cli-hub-v4"
+        } else if gate2_sites > 0 {
+            "agy-x64-elig-v4"
         } else if hub_sites > 0 {
             "agy-x64-cli-hub-v3"
         } else {
@@ -602,6 +688,12 @@ pub fn patch_target(target: &FoundTarget) -> Result<PatchOutcome, String> {
         && p.as_ref().is_some_and(|p| p.changes > 0 && p.existing > 0);
     let mut require_continuation = false;
     if legacy_x64 || partial_cli {
+        // Дальше файл пересобирается из исходного эталона, и без этого флага
+        // сборка гейтов стёрла бы директивы Pi-режима: они другой семьи патчей.
+        let pi_was_on = matches!(
+            harness::state_for_data(&before),
+            HarnessState::On | HarnessState::PartlyOn
+        );
         ensure_file_closed(&target.path)?;
         if journal::has_record(&target.path) {
             let original = journal::verified_original(&target.path, &before)?
@@ -615,7 +707,9 @@ pub fn patch_target(target: &FoundTarget) -> Result<PatchOutcome, String> {
             // Rebuild every gate from the verified stock baseline. The active
             // record retains that baseline, including after an interrupted write.
             let changes = p.as_ref().map(|p| p.changes).unwrap_or(fresh.changes);
-            p = Some(Plan { changes, ..fresh });
+            let mut rebuilt = Plan { changes, ..fresh };
+            preserve_pi_mode(&mut rebuilt, pi_was_on);
+            p = Some(rebuilt);
             require_continuation = true;
         } else {
             let original = verified_legacy_cli_backup(&target.path, &before).ok_or(
@@ -625,7 +719,7 @@ pub fn patch_target(target: &FoundTarget) -> Result<PatchOutcome, String> {
                     "Обнаружен частичный патч agy, но точный исходный backup не найден; переустановите исходный agy"
                 },
             )?;
-            let fresh = plan(&original, target.kind)?;
+            let mut fresh = plan(&original, target.kind)?;
             if fresh.existing != 0 {
                 return Err("Backup agy не содержит исходный файл; запись отменена".into());
             }
@@ -635,6 +729,7 @@ pub fn patch_target(target: &FoundTarget) -> Result<PatchOutcome, String> {
                 Some(&original),
             )?;
             before = original;
+            preserve_pi_mode(&mut fresh, pi_was_on);
             p = Some(fresh);
         }
     }
@@ -755,6 +850,178 @@ mod tests {
         );
         assert!(plan_binary(&ambiguous, TargetKind::AgyCli).is_err());
     }
+    /// Второй гейт доступности: `test %rcx` / `je` / `cmpb $0,0x8(%rcx)` / `jne`,
+    /// где оба перехода ведут в один здоровый адрес (base + 0x40).
+    const CLI2: &[u8] = b"\x48\x85\xc9\x0f\x84\x37\x00\x00\x00\x80\x79\x08\x00\x0f\x85\x2d\x00\x00\x00";
+    const CLI1: &[u8] = b"\x48\x85\xc0\x0f\x84\x0a\x00\x00\x00\x80\x78\x08\x00\x0f\x85\x00\x00\x00\x00";
+
+    #[test]
+    fn x64_eligibility_gate_is_patched_beside_the_first_gate() {
+        let stock = pe_fixture(&[CLI1, CLI2].concat(), 0x8664);
+        let p = plan_binary(&stock, TargetKind::AgyCli).unwrap();
+        assert_eq!((p.changes, p.existing), (2, 0));
+        assert_eq!(p.profile, "agy-x64-elig-v4");
+        assert_eq!(p.data.len(), stock.len());
+        // Флаг загружается нулями команд, а переходы остаются на месте.
+        let at = p.data.windows(CLI2.len()).position(|w| {
+            w[..5] == CLI2[..5] && w[9..13] == *b"\x90\x90\x90\x90" && w[13..19] == CLI2[13..19]
+        });
+        assert!(at.is_some(), "патч не поставлен на второй гейт");
+        let again = plan_binary(&p.data, TargetKind::AgyCli).unwrap();
+        assert_eq!((again.changes, again.existing), (0, 2));
+        assert_eq!(again.data, p.data);
+        assert_eq!(again.profile, "agy-x64-elig-v4");
+        assert_eq!(state_for_data(&p.data, TargetKind::AgyCli), BinaryState::Patched);
+    }
+
+    #[test]
+    fn x64_file_with_only_the_first_gate_patched_is_partially_patched() {
+        let stock = pe_fixture(&[CLI1, CLI2].concat(), 0x8664);
+        let mut first_only = stock.clone();
+        let at = first_only
+            .windows(CLI1.len())
+            .position(|w| w == CLI1)
+            .unwrap();
+        first_only[at + CLI_GATE_X64_LONG_FIX_AT..at + CLI_GATE_X64_LONG_FIX_AT + 4]
+            .copy_from_slice(CLI_GATE_X64_LONG_FIX);
+        assert_eq!(
+            state_for_data(&first_only, TargetKind::AgyCli),
+            BinaryState::PartiallyPatched
+        );
+        let p = plan_binary(&first_only, TargetKind::AgyCli).unwrap();
+        assert_eq!((p.changes, p.existing), (1, 1));
+    }
+
+    #[test]
+    fn x64_eligibility_gate_without_the_first_gate_is_unsupported() {
+        // До 1.5.x второго гейта нет, а один он не встречается: профиль обязан
+        // отказться, а не патчить половину проверки.
+        let lone = pe_fixture(CLI2, 0x8664);
+        let error = plan_binary(&lone, TargetKind::AgyCli).unwrap_err();
+        assert!(error.contains("agy-x64-long-v2"), "{error}");
+    }
+
+    #[test]
+    fn x64_eligibility_gate_ambiguity_and_foreign_jumps_are_refused() {
+        let doubled = pe_fixture(&[CLI1, CLI2, CLI2].concat(), 0x8664);
+        let error = plan_binary(&doubled, TargetKind::AgyCli).unwrap_err();
+        assert!(error.contains("проверка доступности"), "{error}");
+
+        let mut foreign = CLI2.to_vec();
+        foreign[15..19].copy_from_slice(&0x10i32.to_le_bytes());
+        assert!(!cli_x64_gate2_branches_share_target(&foreign));
+        let file = pe_fixture(&[CLI1, &foreign].concat(), 0x8664);
+        let error = plan_binary(&file, TargetKind::AgyCli).unwrap_err();
+        assert!(error.contains("разные адреса"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn x64_eligibility_gate_restore_returns_every_byte() {
+        let stock = pe_fixture(&[CLI1, CLI2].concat(), 0x8664);
+        let dir = tempfile::tempdir().unwrap();
+        let target = FoundTarget {
+            path: dir.path().join("agy"),
+            kind: TargetKind::AgyCli,
+            name: "agy".into(),
+        };
+        fs::write(&target.path, &stock).unwrap();
+        assert!(matches!(
+            patch_target(&target).unwrap(),
+            PatchOutcome::Changed(2)
+        ));
+        assert!(matches!(
+            patch_target(&target).unwrap(),
+            PatchOutcome::AlreadyPatched
+        ));
+        assert!(matches!(
+            restore_target(&target).unwrap(),
+            PatchOutcome::Restored
+        ));
+        assert_eq!(fs::read(&target.path).unwrap(), stock);
+        assert!(matches!(
+            restore_target(&target).unwrap(),
+            PatchOutcome::AlreadyStock
+        ));
+    }
+
+    const HUB: &[u8] = b"\x80\x78\x08\x00\x74\x0a\x48\x8b\x44\x24\x20\x48\x89\x44\x60";
+
+    /// Пересборка гейтов из исходного эталона не имеет права стирать директивы
+    /// Pi-режима: именно так обновлялся установившийся CLI.
+    #[cfg(unix)]
+    #[test]
+    fn partial_cli_upgrade_from_stock_keeps_pi_mode() {
+        use crate::core::harness::fixture::{build_elf, harness_text};
+        let stock = build_elf(&[CLI1, HUB, CLI2].concat(), &harness_text(None));
+        // Состояние до обновления профиля: первые два гейта пропатчены старый
+        // профиль, директивы включены, второй гейт ещё исходный.
+        let gates = plan_binary(&stock, TargetKind::AgyCli).unwrap().data;
+        let mut partial = harness::plan(&gates).unwrap().data;
+        let at = partial
+            .windows(CLI2.len())
+            .position(|w| w[..5] == CLI2[..5] && w[9..13] == *b"\x90\x90\x90\x90")
+            .expect("второй гейт пропатчен в эталоне");
+        partial[at + CLI_GATE2_X64_FIX_AT..at + CLI_GATE2_X64_FIX_AT + 4].copy_from_slice(b"\x80\x79\x08\x00");
+        assert_eq!(harness::state_for_data(&partial), HarnessState::On);
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = FoundTarget {
+            path: dir.path().join("agy"),
+            kind: TargetKind::AgyCli,
+            name: "agy".into(),
+        };
+        // Журнал записывается, когда на диске ещё исходный файл; затем файл приводят
+        // к состоянию «старый профиль + Pi-режим», как после прошлых прогонов.
+        fs::write(&target.path, &stock).unwrap();
+        journal::apply(&target.path, Some(&stock), &partial, "agy-x64-cli-hub-v3").unwrap();
+        fs::write(&target.path, &partial).unwrap();
+
+        assert!(matches!(
+            patch_target(&target).unwrap(),
+            PatchOutcome::Changed(_)
+        ));
+        let after = fs::read(&target.path).unwrap();
+        assert_eq!(after.len(), stock.len());
+        assert_eq!(
+            harness::state_for_data(&after),
+            HarnessState::On,
+            "пересборка гейтов стёрла Pi-режим"
+        );
+        assert_eq!(state_for_data(&after, TargetKind::AgyCli), BinaryState::Patched);
+        assert!(matches!(
+            patch_target(&target).unwrap(),
+            PatchOutcome::AlreadyPatched
+        ));
+        assert!(matches!(
+            restore_target(&target).unwrap(),
+            PatchOutcome::Restored
+        ));
+        assert_eq!(fs::read(&target.path).unwrap(), stock);
+    }
+
+    /// Реальная сборка: гейты проверяются на эталонных байтах установленного CLI.
+    #[test]
+    #[ignore]
+    fn x64_eligibility_gate_matches_the_installed_cli() {
+        let path = std::env::var("AGY_ELIG_FIXTURE").expect("AGY_ELIG_FIXTURE");
+        let stock = fs::read(path).unwrap();
+        let gates = x64_cli_gates(&stock).unwrap().unwrap();
+        let (stock2, patched2) = x64_cli_gate2_offsets(&stock).unwrap();
+        assert_eq!(gates.len(), 1, "первый гейт");
+        assert_eq!((stock2.len(), patched2.len()), (1, 0), "второй гейт");
+        let p = plan_binary(&stock, TargetKind::AgyCli).unwrap();
+        // В реальном CLI три места: первый гейт, проверка авторизации --hub
+        // и второй гейт доступности.
+        assert_eq!(p.changes, 3);
+        assert_eq!(p.profile, "agy-x64-cli-hub-v4");
+        assert_eq!(p.data.len(), stock.len());
+        let after = plan_binary(&p.data, TargetKind::AgyCli).unwrap();
+        assert_eq!(after.changes, 0);
+        assert_eq!(after.existing, 3);
+        assert_eq!(after.data, p.data);
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_target_is_not_replaced() {
