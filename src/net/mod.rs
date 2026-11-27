@@ -886,6 +886,11 @@ fn apply_dns_rules_with(
     let studio_subs: Vec<_> = studio_subs.iter().map(String::as_str).collect();
     #[cfg(not(target_os = "linux"))]
     let udp_fallback: Vec<_> = udp_ips.iter().map(String::as_str).collect();
+    for host in crate::net::rank::optional_unrouted(&ranked) {
+        sub_notes.push(format!(
+            "{host}: проверенный маршрут не найден, адрес не закреплён"
+        ));
+    }
     for note in crate::net::rank::format_notes(&ranked) {
         sub_notes.push(note);
     }

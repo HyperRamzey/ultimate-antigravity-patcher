@@ -217,8 +217,13 @@ mod tests {
 
     #[test]
     fn fallback_requires_each_requested_host_and_uses_only_its_leader() {
-        let one = super::super::provider::NRPT_AGENT[0];
-        let two = super::super::provider::NRPT_AGENT[1];
+        let required: Vec<_> = super::super::provider::NRPT_AGENT
+            .iter()
+            .filter(|host| !super::super::provider::NRPT_AGENT_OPTIONAL.contains(*host))
+            .take(2)
+            .copied()
+            .collect();
+        let (one, two) = (required[0], required[1]);
         let rank = [row(one, &["192.0.2.1", "192.0.2.2"]), row(two, &[])];
         assert_eq!(
             selected_pins(&[one.into(), one.to_uppercase()], &rank).unwrap(),

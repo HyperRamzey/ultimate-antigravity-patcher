@@ -118,10 +118,12 @@ fn network_status(
     hosts_count: Option<usize>,
 ) -> Status {
     match hosts_count {
-        Some(count) if count == crate::net::provider::NRPT_AGENT.len() => {
+        Some(count) if count >= crate::net::provider::required_agent_len() => {
             // Pins describe complete installed Agent coverage; no connection
             // probe ran here. A running process or a single DNS rule alone
             // cannot establish that the remaining domains were configured.
+            // `cloudcode-pa` is optional: both clients are switched to daily,
+            // so only the remaining Agent names must be pinned.
             return (Tone::Ok, "Включён");
         }
         Some(count) if count > 0 => return (Tone::Warn, "Включён не полностью"),
@@ -230,12 +232,20 @@ mod tests {
 
     #[test]
     fn hosts_configuration_does_not_require_a_relay_or_mask_partial_pins() {
-        let complete = crate::net::provider::NRPT_AGENT.len();
+        let required = crate::net::provider::required_agent_len();
+        let all = crate::net::provider::NRPT_AGENT.len();
+        assert!(required < all, "one Agent name is optional");
         for service in [Some(true), Some(false), None] {
             for rules in [0, 1, 30] {
+                for count in [required, all] {
+                    assert_eq!(
+                        network_status(rules, service, Some(count)),
+                        (Tone::Ok, "Включён")
+                    );
+                }
                 assert_eq!(
-                    network_status(rules, service, Some(complete)),
-                    (Tone::Ok, "Включён")
+                    network_status(rules, service, Some(required - 1)),
+                    (Tone::Warn, "Включён не полностью")
                 );
                 assert_eq!(
                     network_status(rules, service, Some(1)),

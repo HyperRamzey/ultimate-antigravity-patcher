@@ -1880,6 +1880,40 @@ mod tests {
     }
 
     #[test]
+    fn x64_cli_patches_the_paid_tier_gate_and_rejects_ambiguous_copies() {
+        let gate = b"\x48\x85\xc0\x0f\x84\x0a\x00\x00\x00\x80\x78\x08\x00\x0f\x85\x00\x00\x00\x00";
+        let elig = b"\x48\x85\xc9\x0f\x84\x0a\x00\x00\x00\x80\x79\x08\x00\x0f\x85\x00\x00\x00\x00";
+        let stock = pe_fixture(&[gate.as_slice(), elig.as_slice()].concat(), 0x8664);
+        let patched = plan_binary(&stock, TargetKind::AgyCli).unwrap();
+        // The structural backend matcher does not fire on this layout: the
+        // diagnostic `%rax` gate and the local `%rcx` regex are both patched.
+        assert_eq!(patched.profile, "agy-x64-elig-v4");
+        assert_eq!((patched.changes, patched.existing), (2, 0));
+        assert_eq!(&patched.data[512 + 9..512 + 13], CLI_GATE_X64_LONG_FIX);
+        assert_eq!(
+            &patched.data[512 + 19 + 9..512 + 19 + 13],
+            CLI_GATE2_X64_FIX
+        );
+        let again = plan_binary(&patched.data, TargetKind::AgyCli).unwrap();
+        assert_eq!((again.changes, again.existing), (0, 2));
+        assert_eq!(again.data, patched.data);
+        let twice = pe_fixture(
+            &[gate.as_slice(), elig.as_slice(), elig.as_slice()].concat(),
+            0x8664,
+        );
+        assert!(plan_binary(&twice, TargetKind::AgyCli).is_err());
+        let mut wrong_target = elig.to_vec();
+        wrong_target[15] = 1;
+        let error = plan_binary(
+            &pe_fixture(&[gate.as_slice(), wrong_target.as_slice()].concat(), 0x8664),
+            TargetKind::AgyCli,
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("разные адреса"));
+    }
+
+    #[test]
     #[ignore = "set AGY_X64_FIXTURE to an extracted official agy binary"]
     fn official_x64_cli_fixture_patches_supported_gates() {
         let path = std::path::PathBuf::from(std::env::var("AGY_X64_FIXTURE").unwrap());
@@ -1912,18 +1946,25 @@ mod tests {
             (patched.changes, patched.existing)
         );
         assert!(matches!(counted.data, Cow::Borrowed(_)));
+        // The 1.5.x eligibility gate is the same four-byte flag load the
+        // backend-v4 matcher patches; the local regex only fires on layouts
+        // that matcher does not recognise.
+        let elig = usize::from(matches!(
+            patched.profile.as_str(),
+            "agy-x64-elig-v4" | "agy-x64-cli-hub-v4"
+        ));
         assert_eq!(
             stock
                 .iter()
                 .zip(patched.data.iter())
                 .filter(|(a, b)| a != b)
                 .count(),
-            gates * 4 + hub_bytes
+            gates * 4 + hub_bytes + 4 * elig
         );
         let repeated = plan_binary(&patched.data, TargetKind::AgyCli).unwrap();
         assert_eq!(
             (repeated.changes, repeated.existing),
-            (0, gates + hub_count)
+            (0, gates + hub_count + elig)
         );
         assert_eq!(repeated.data, patched.data);
         // Optional artifact for live testing in a separate VM. Never overwrite
@@ -1963,7 +2004,7 @@ mod tests {
             }
             assert_eq!(
                 patch_target(&target).unwrap(),
-                PatchOutcome::Changed(gates + hub_count)
+                PatchOutcome::Changed(gates + hub_count + elig)
             );
             assert_eq!(patch_target(&target).unwrap(), PatchOutcome::AlreadyPatched);
             assert_eq!(restore_target(&target).unwrap(), PatchOutcome::Restored);
