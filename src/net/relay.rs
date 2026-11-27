@@ -236,7 +236,7 @@ unsafe extern "system" fn route_changed(
 ) {
     // Coalesce notifications, including the routes we recreate ourselves.
     // No network query, blocking send or lock runs on the OS callback thread.
-    let sender = &*context.cast::<mpsc::SyncSender<()>>();
+    let sender = unsafe { &*context.cast::<mpsc::SyncSender<()>>() };
     let _ = sender.try_send(());
 }
 
