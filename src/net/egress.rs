@@ -68,7 +68,7 @@ fn if_entry_meta(if_index: u32) -> Option<(u32, String)> {
     }
 
     #[link(name = "iphlpapi")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetIfEntry(pIfRow: *mut MibIfRow) -> u32;
     }
 
@@ -241,7 +241,7 @@ fn is_vpn_iface(if_index: u32) -> bool {
 #[cfg(windows)]
 pub(super) fn windows_ipv4_route(address: std::net::Ipv4Addr) -> Option<u32> {
     #[link(name = "iphlpapi")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetBestInterface(address: u32, interface: *mut u32) -> u32;
     }
     let mut index = 0;
@@ -295,7 +295,7 @@ pub fn detect_physical() -> Option<(u32, String)> {
                 dw_forward_metric5: u32,
             }
             #[link(name = "iphlpapi")]
-            extern "system" {
+            unsafe extern "system" {
                 fn GetBestRoute(
                     dwDestAddr: u32,
                     dwSourceAddr: u32,
@@ -346,7 +346,7 @@ pub fn detect_physical() -> Option<(u32, String)> {
             dw_forward_metric5: u32,
         }
         #[link(name = "iphlpapi")]
-        extern "system" {
+        unsafe extern "system" {
             fn GetBestRoute(
                 dwDestAddr: u32,
                 dwSourceAddr: u32,

@@ -4,7 +4,7 @@ use std::process::Command;
 #[cfg(target_os = "windows")]
 pub fn is_admin() -> bool {
     #[link(name = "shell32")]
-    extern "system" {
+    unsafe extern "system" {
         fn IsUserAnAdmin() -> i32;
     }
     unsafe { IsUserAnAdmin() != 0 }
@@ -48,7 +48,7 @@ pub fn enable_debug_privilege() {
     }
 
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn OpenProcessToken(
             ProcessHandle: *mut std::ffi::c_void,
             DesiredAccess: u32,
@@ -69,7 +69,7 @@ pub fn enable_debug_privilege() {
         ) -> i32;
     }
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetCurrentProcess() -> *mut std::ffi::c_void;
         fn CloseHandle(hObject: *mut std::ffi::c_void) -> i32;
     }

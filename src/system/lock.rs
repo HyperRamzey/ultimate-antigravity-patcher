@@ -13,7 +13,7 @@ pub fn check_single_instance() -> bool {
         use std::sync::atomic::Ordering;
 
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn CreateMutexW(
                 lpMutexAttributes: *mut std::ffi::c_void,
                 bInitialOwner: i32,

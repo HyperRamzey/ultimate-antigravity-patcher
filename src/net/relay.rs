@@ -217,7 +217,7 @@ struct RouteNotifications {
 
 #[cfg(windows)]
 #[link(name = "iphlpapi")]
-extern "system" {
+unsafe extern "system" {
     fn NotifyRouteChange2(
         family: u16,
         callback: unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, u32),
@@ -469,7 +469,7 @@ pub fn detach_console() {
     #[cfg(target_os = "windows")]
     {
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn FreeConsole() -> i32;
         }
         unsafe {

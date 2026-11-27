@@ -15,7 +15,7 @@ fn tcp_backup_path() -> PathBuf {
 #[cfg(target_os = "windows")]
 mod win_sock {
     #[link(name = "ws2_32")]
-    extern "system" {
+    unsafe extern "system" {
         pub fn setsockopt(
             s: usize,
             level: i32,
@@ -121,7 +121,7 @@ pub fn set_socket_buffers(sock: &UdpSocket, size: i32) -> Result<(), String> {
     {
         use std::os::windows::io::AsRawSocket;
         #[link(name = "ws2_32")]
-        extern "system" {
+        unsafe extern "system" {
             fn setsockopt(
                 s: usize,
                 level: i32,

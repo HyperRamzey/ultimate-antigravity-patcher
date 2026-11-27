@@ -131,7 +131,7 @@ mod windows {
     };
 
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn OpenProcessToken(process: HANDLE, access: u32, token: *mut HANDLE) -> i32;
         fn GetTokenInformation(
             token: HANDLE,
@@ -143,7 +143,7 @@ mod windows {
         fn ConvertSidToStringSidW(sid: *mut c_void, string: *mut *mut u16) -> i32;
     }
     #[link(name = "ole32")]
-    extern "system" {
+    unsafe extern "system" {
         fn CoTaskMemFree(pointer: *const c_void);
     }
 
@@ -338,10 +338,12 @@ mod windows {
         let token = Handle(raw);
         let user = token_user(token.0)?;
         let path = handoff.path.as_ref().ok_or("Не передан PATH инициатора")?;
-        std::env::set_var("USERPROFILE", &user.profile);
-        std::env::set_var("LOCALAPPDATA", &user.local);
-        std::env::set_var("APPDATA", &user.roaming);
-        std::env::set_var("PATH", path);
+        unsafe {
+            std::env::set_var("USERPROFILE", &user.profile);
+            std::env::set_var("LOCALAPPDATA", &user.local);
+            std::env::set_var("APPDATA", &user.roaming);
+            std::env::set_var("PATH", path);
+        }
         USER.set(user)
             .map_err(|_| "Пользователь уже настроен".to_string())
     }

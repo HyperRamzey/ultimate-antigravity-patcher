@@ -28,7 +28,7 @@ fn read_dword(subkey: &str, name: &str) -> Result<Option<u32>, String> {
     const REG_DWORD: u32 = 4;
 
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn RegOpenKeyExW(
             hKey: usize,
             lpSubKey: *const u16,
@@ -87,7 +87,7 @@ fn write_dword(subkey: &str, name: &str, value: u32) -> bool {
     const REG_DWORD: u32 = 4;
 
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn RegCreateKeyExW(
             hKey: usize,
             lpSubKey: *const u16,
@@ -149,7 +149,7 @@ fn delete_value(subkey: &str, name: &str) -> Result<(), String> {
     const KEY_SET_VALUE: u32 = 0x0002;
 
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn RegOpenKeyExW(
             hKey: usize,
             lpSubKey: *const u16,

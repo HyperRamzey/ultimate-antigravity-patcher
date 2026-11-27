@@ -233,7 +233,7 @@ pub fn init_terminal() {
     #[cfg(target_os = "windows")]
     {
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn SetConsoleOutputCP(wCodePageID: u32) -> i32;
             fn SetConsoleCP(wCodePageID: u32) -> i32;
             fn GetStdHandle(nStdHandle: i32) -> *mut std::ffi::c_void;

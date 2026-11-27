@@ -175,7 +175,7 @@ fn console_columns() -> Option<usize> {
         maximum: Coord,
     }
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetStdHandle(handle: i32) -> *mut std::ffi::c_void;
         fn GetConsoleScreenBufferInfo(
             console: *mut std::ffi::c_void,

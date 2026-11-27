@@ -38,7 +38,7 @@ pub fn expand_env_vars(input: &str) -> PathBuf {
         use std::os::windows::ffi::OsStringExt;
 
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn ExpandEnvironmentStringsW(lpSrc: *const u16, lpDst: *mut u16, nSize: u32) -> u32;
         }
 

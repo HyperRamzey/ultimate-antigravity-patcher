@@ -281,7 +281,7 @@ mod registry {
     pub(super) const LEGACY_NRPT_TAG: &str = "ANTIGRAVITY-BYPASS-RUSSIA";
 
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn RegOpenKeyExW(
             key: usize,
             path: *const u16,
