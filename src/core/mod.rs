@@ -1,4 +1,5 @@
 pub mod asar;
+pub mod clawgod;
 pub mod detector;
 pub mod endpoint;
 mod endpoint_env;

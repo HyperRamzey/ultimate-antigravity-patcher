@@ -7,6 +7,7 @@
 //! проверяется, что все отличия текущего файла от эталона объясняются известными
 //! патчами: правки третьего рода не затираются.
 use crate::core::{
+    clawgod,
     detector::{FoundTarget, TargetKind},
     harness, patcher,
 };
@@ -20,6 +21,7 @@ pub const PROFILE: &str = "patchset-v1";
 pub enum ItemId {
     Region,
     Pi(&'static str),
+    Clawgod(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +68,7 @@ impl Item {
 pub struct Selection {
     pub region: bool,
     pub pi: BTreeSet<&'static str>,
+    pub clawgod: BTreeSet<&'static str>,
 }
 
 impl Selection {
@@ -75,6 +78,7 @@ impl Selection {
             parts.push("region".to_string());
         }
         parts.extend(self.pi.iter().map(|name| (*name).to_string()));
+        parts.extend(self.clawgod.iter().map(|name| format!("clawgod:{name}")));
         if parts.is_empty() {
             format!("{PROFILE}:clean")
         } else {
@@ -95,6 +99,9 @@ pub fn current_selection(targets: &[FoundTarget]) -> Selection {
             ItemId::Pi(name) => {
                 selection.pi.insert(name);
             }
+            ItemId::Clawgod(name) => {
+                selection.clawgod.insert(name);
+            }
         }
     }
     selection
@@ -114,6 +121,17 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
         .into_iter()
         .map(|stat| Item {
             id: ItemId::Pi(stat.name),
+            title: stat.title,
+            effect: stat.effect,
+            available: 0,
+            on: 0,
+            off: 0,
+        })
+        .collect();
+    let mut clawgod_items: Vec<Item> = clawgod::declared_patches()
+        .into_iter()
+        .map(|stat| Item {
+            id: ItemId::Clawgod(stat.name),
             title: stat.title,
             effect: stat.effect,
             available: 0,
@@ -144,10 +162,25 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
                 }
             }
         }
+        if clawgod::is_supported_target(target.kind) {
+            for stat in clawgod::inventory(&data) {
+                if let Some(item) = clawgod_items
+                    .iter_mut()
+                    .find(|item| item.id == ItemId::Clawgod(stat.name))
+                {
+                    if stat.stock + stat.patched > 0 {
+                        item.available += 1;
+                        item.on += usize::from(stat.patched > 0);
+                        item.off += usize::from(stat.stock > 0);
+                    }
+                }
+            }
+        }
     }
-    let mut items = Vec::with_capacity(pi.len() + 1);
+    let mut items = Vec::with_capacity(pi.len() + clawgod_items.len() + 1);
     items.push(region);
     items.extend(pi);
+    items.extend(clawgod_items);
     items
 }
 
@@ -194,6 +227,7 @@ pub(crate) fn rebuild(
     }
     // Право инструмента менять байты ограничено известными участками эталона.
     let mut allowed = harness::span_positions(&stock);
+    allowed.extend(clawgod::span_positions(&stock));
     if let Ok(plan) = patcher::plan_region(&stock, target.kind) {
         allowed.extend(diff_ranges(&stock, &plan.data));
     }
@@ -216,6 +250,11 @@ pub(crate) fn rebuild(
             .data
             .into_owned();
     }
+    if clawgod::is_supported_target(target.kind) && !selection.clawgod.is_empty() {
+        data = clawgod::plan_selected(&data, &selection.clawgod)?
+            .data
+            .into_owned();
+    }
     if data.len() != current.len() {
         return Err("изменён размер файла; запись отменена".into());
     }
@@ -234,8 +273,11 @@ fn stock_bytes(path: &std::path::Path, current: &[u8]) -> Result<(Vec<u8>, bool)
         return Ok((original, true));
     }
     let clean = harness::inventory(current)
-        .into_iter()
-        .all(|stat| stat.patched == 0);
+        .iter()
+        .all(|stat| stat.patched == 0)
+        && clawgod::inventory(current)
+            .iter()
+            .all(|stat| stat.patched == 0);
     if clean {
         return Ok((current.to_vec(), false));
     }
@@ -351,6 +393,7 @@ mod tests {
         Selection {
             region: true,
             pi: pi.iter().copied().collect(),
+            clawgod: Default::default(),
         }
     }
 
@@ -424,6 +467,19 @@ mod tests {
         assert_eq!(harness::state_for_data(&data), HarnessState::PartlyOn);
     }
 
+    /// Fixture без участков clawgod: эти пункты отсутствуют, остальные должны
+    /// быть в ожидаемом состоянии.
+    fn assert_state(items: &[Item], expected: ItemState) {
+        for item in items {
+            match item.id {
+                ItemId::Clawgod(_) => {
+                    assert_eq!(item.state(), ItemState::Absent, "{item:?}")
+                }
+                _ => assert_eq!(item.state(), expected, "{item:?}"),
+            }
+        }
+    }
+
     #[test]
     fn inventory_tracks_the_applied_selection() {
         let dir = tempfile::tempdir().unwrap();
@@ -431,25 +487,19 @@ mod tests {
         let target = target(dir.path(), &stock);
         let items = inventory(&[target.clone()]);
         assert_eq!(items.first().unwrap().state(), ItemState::Off);
-        assert!(items.iter().all(|item| item.state() == ItemState::Off));
+        assert_state(&items, ItemState::Off);
 
         apply_target(&target, &selection_all(&all_pi())).unwrap();
         let items = inventory(&[target.clone()]);
-        assert!(
-            items.iter().all(|item| item.state() == ItemState::On),
-            "{items:?}"
-        );
+        assert_state(&items, ItemState::On);
         assert_eq!(
             current_selection(&[target.clone()]).pi.len(),
             harness::declared_patches().len()
         );
+        assert!(current_selection(&[target.clone()]).clawgod.is_empty());
 
         apply_target(&target, &Selection::default()).unwrap();
-        assert!(
-            inventory(&[target])
-                .iter()
-                .all(|item| item.state() == ItemState::Off)
-        );
+        assert_state(&inventory(&[target]), ItemState::Off);
     }
 
     /// Правки вне известных патчей переживают операцию: файл берётся как эталон
@@ -536,6 +586,78 @@ mod tests {
         selection.region = true;
         selection.pi.insert("bash_prohibition");
         assert_eq!(selection.profile(), "patchset-v1:region+bash_prohibition");
+        selection.clawgod.insert("captcha");
+        assert_eq!(
+            selection.profile(),
+            "patchset-v1:region+bash_prohibition+clawgod:captcha"
+        );
+    }
+
+    /// Clawgod-пункты проходят тот же путь выбора, что и Pi: применяются
+    /// выборочно, переживают снятие одних только Pi-директив и полностью
+    /// откатываются к эталону.
+    #[test]
+    fn clawgod_items_follow_the_same_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rodata = harness_text(None);
+        rodata.extend_from_slice(&crate::core::clawgod::fixture::prompt_text(None));
+        let stock = build_elf(&region_gate_x64(), &rodata);
+        let target = target(dir.path(), &stock);
+
+        let items = inventory(&[target.clone()]);
+        let clawgod_items: Vec<&Item> = items
+            .iter()
+            .filter(|item| matches!(item.id, ItemId::Clawgod(_)))
+            .collect();
+        assert_eq!(
+            clawgod_items.len(),
+            crate::core::clawgod::declared_patches().len()
+        );
+        assert!(
+            clawgod_items
+                .iter()
+                .all(|item| item.state() == ItemState::Off)
+        );
+
+        let mut everything = selection_all(&all_pi());
+        everything.clawgod = ["access_control", "captcha"].into_iter().collect();
+        assert!(apply_target(&target, &everything).unwrap() > 0);
+        let patched = fs::read(&target.path).unwrap();
+        assert_eq!(patched.len(), stock.len(), "размер файла изменён");
+        assert_eq!(
+            crate::core::clawgod::state_for_data(&patched),
+            HarnessState::On
+        );
+        assert_eq!(harness::state_for_data(&patched), HarnessState::On);
+        assert_eq!(current_selection(&[target.clone()]), everything);
+
+        // Повтор ничего не пишет.
+        assert_eq!(apply_target(&target, &everything).unwrap(), 0);
+
+        // Снятие только clawgod возвращает его участки к эталону, Pi остаётся.
+        let pi_only = selection_all(&all_pi());
+        assert!(apply_target(&target, &pi_only).unwrap() > 0);
+        let after = fs::read(&target.path).unwrap();
+        assert_eq!(after.len(), stock.len());
+        assert_eq!(
+            crate::core::clawgod::state_for_data(&after),
+            HarnessState::Off
+        );
+        assert_eq!(harness::state_for_data(&after), HarnessState::On);
+        for (start, end) in crate::core::clawgod::span_positions(&stock) {
+            assert_eq!(
+                after[start..end],
+                stock[start..end],
+                "участок clawgod не восстановлен"
+            );
+        }
+
+        assert!(apply_target(&target, &Selection::default()).unwrap() > 0);
+        assert_eq!(
+            fs::read(&target.path).unwrap(),
+            stock,
+            "полный откат неточен"
+        );
     }
 
     /// Файл интерфейса (не executable): тот же экран умеет и включать гейт,
@@ -554,6 +676,7 @@ mod tests {
         let region = Selection {
             region: true,
             pi: Default::default(),
+            clawgod: Default::default(),
         };
         assert!(apply_target(&target, &region).unwrap() > 0);
         let patched = fs::read(&target.path).unwrap();

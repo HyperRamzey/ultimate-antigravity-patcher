@@ -213,14 +213,21 @@ fn texts_for(patch: &PromptPatch, tools: &[&str]) -> Vec<String> {
 }
 
 /// Замена для участка конкретной длины: самый полный текст, который в него влезает.
-fn replacement_for(patch: &PromptPatch, tools: &[&str], span_len: usize) -> Option<Vec<u8>> {
-    texts_for(patch, tools)
+/// Общий движок для семейств директив: pi строит варианты из реестра
+/// инструментов, clawgod берёт фиксированные строки промпта.
+pub(crate) fn replacement_with(
+    patch: &PromptPatch,
+    tools: &[&str],
+    span_len: usize,
+    texts: fn(&PromptPatch, &[&str]) -> Vec<String>,
+) -> Option<Vec<u8>> {
+    texts(patch, tools)
         .into_iter()
-        .map(|text| text.into_bytes())
+        .map(String::into_bytes)
         .find(|text| text.len() <= span_len)
 }
 
-fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+pub(crate) fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || from >= haystack.len() {
         return None;
     }
@@ -230,7 +237,7 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 }
 
 /// Неexec-секции контейнера: директивы лежат в `.rodata`, код не сканируется.
-fn data_sections(data: &[u8]) -> Result<Vec<(usize, usize)>, String> {
+pub(crate) fn data_sections(data: &[u8]) -> Result<Vec<(usize, usize)>, String> {
     let file = object::File::parse(data)
         .map_err(|e| format!("Неподдерживаемый executable (PE/ELF/Mach-O): {e}"))?;
     let mut ranges = Vec::new();
@@ -256,7 +263,7 @@ fn data_sections(data: &[u8]) -> Result<Vec<(usize, usize)>, String> {
 }
 
 /// Не пересекающиеся исходные участки `patch` и число уже заменённых вхождений.
-fn locate(bytes: &[u8], patch: &PromptPatch) -> (Vec<(usize, usize)>, usize) {
+pub(crate) fn locate(bytes: &[u8], patch: &PromptPatch) -> (Vec<(usize, usize)>, usize) {
     let mut stock = Vec::new();
     let mut offset = 0;
     while let Some(at) = find(bytes, patch.start, offset) {
@@ -295,10 +302,24 @@ fn plan_with<'a>(
     selected: Option<&std::collections::BTreeSet<&str>>,
 ) -> Result<Plan<'a>, String> {
     let tools = dedicated_tools(data);
+    plan_with_patches(data, ranges, selected, PATCHES, texts_for, &tools, PROFILE)
+}
+
+/// Общий план по участкам для семейства директив: pi и clawgod отличаются
+/// только набором `patches`, функцией вариантов замены и именем профиля.
+pub(crate) fn plan_with_patches<'a>(
+    data: &'a [u8],
+    ranges: &[(usize, usize)],
+    selected: Option<&std::collections::BTreeSet<&str>>,
+    patches: &[PromptPatch],
+    texts: fn(&PromptPatch, &[&str]) -> Vec<String>,
+    tools: &[&str],
+    profile_base: &str,
+) -> Result<Plan<'a>, String> {
     let mut output = data.to_vec();
     let mut groups = Vec::new();
     let mut existing = 0;
-    for patch in PATCHES.iter().filter(|patch| match selected {
+    for patch in patches.iter().filter(|patch| match selected {
         None => true,
         Some(set) => set.contains(patch.name),
     }) {
@@ -335,7 +356,7 @@ fn plan_with<'a>(
     let mut skipped = 0;
     for (patch, spans) in &groups {
         for &(start, end) in spans {
-            let text = match replacement_for(patch, &tools, end - start) {
+            let text = match replacement_with(patch, tools, end - start, texts) {
                 Some(text) => text,
                 None => {
                     skipped += 1;
@@ -354,9 +375,9 @@ fn plan_with<'a>(
         return Err("Изменён размер файла; запись отменена".into());
     }
     let mut profile = match selected {
-        None => PROFILE.to_string(),
+        None => profile_base.to_string(),
         Some(set) => format!(
-            "{PROFILE}:{}",
+            "{profile_base}:{}",
             set.iter().copied().collect::<Vec<_>>().join("+")
         ),
     };
@@ -409,7 +430,15 @@ pub fn inventory(data: &[u8]) -> Vec<PatchStat> {
 }
 
 pub(crate) fn inventory_in(data: &[u8], ranges: &[(usize, usize)]) -> Vec<PatchStat> {
-    PATCHES
+    inventory_for(data, ranges, PATCHES)
+}
+
+pub(crate) fn inventory_for(
+    data: &[u8],
+    ranges: &[(usize, usize)],
+    patches: &[PromptPatch],
+) -> Vec<PatchStat> {
+    patches
         .iter()
         .map(|patch| {
             let (mut stock, mut patched) = (0usize, 0usize);
@@ -432,8 +461,12 @@ pub(crate) fn inventory_in(data: &[u8], ranges: &[(usize, usize)]) -> Vec<PatchS
 /// Позиции всех известных участков: ими объясняется любое отличие пропатченного
 /// файла от исходного, всё остальное — сторонние правки.
 pub fn span_positions(data: &[u8]) -> Vec<(usize, usize)> {
+    span_positions_for(data, PATCHES)
+}
+
+pub(crate) fn span_positions_for(data: &[u8], patches: &[PromptPatch]) -> Vec<(usize, usize)> {
     let mut spans = match data_sections(data) {
-        Ok(ranges) => PATCHES
+        Ok(ranges) => patches
             .iter()
             .flat_map(|patch| {
                 ranges.iter().flat_map(move |&(start, end)| {
@@ -664,9 +697,10 @@ mod tests {
             "внутри участка оказались управляющие байты"
         );
         // Дополнение — ровно пробелы до конца участка.
-        let replacement_len = replacement_for(bash, &dedicated_tools(&data), end - start)
-            .unwrap()
-            .len();
+        let replacement_len =
+            replacement_with(bash, &dedicated_tools(&data), end - start, texts_for)
+                .unwrap()
+                .len();
         assert!(
             plan.data[start + replacement_len..end]
                 .iter()
@@ -690,15 +724,22 @@ mod tests {
         let patch = patch_named("bash_prohibition");
         let full = texts_for(patch, &["view_file", "read_file", "grep_search"])[0].clone();
         let budget = full.len() - 1;
-        let text = replacement_for(patch, &["view_file", "read_file", "grep_search"], budget)
-            .expect("короткая форма обязана влезть");
+        let text = replacement_with(
+            patch,
+            &["view_file", "read_file", "grep_search"],
+            budget,
+            texts_for,
+        )
+        .expect("короткая форма обязана влезть");
         assert!(text.len() <= budget);
         assert!(text.starts_with(b"Shell is the fallback"));
         assert_ne!(text.as_slice(), full.as_bytes());
         // Даже участок длины маркера получает полный маркер, а не обрезок.
-        let exact = replacement_for(patch, &["view_file"], patch.marker.len()).unwrap();
+        let exact = replacement_with(patch, &["view_file"], patch.marker.len(), texts_for).unwrap();
         assert_eq!(exact, patch.marker);
-        assert!(replacement_for(patch, &["view_file"], patch.marker.len() - 1).is_none());
+        assert!(
+            replacement_with(patch, &["view_file"], patch.marker.len() - 1, texts_for).is_none()
+        );
     }
 
     #[test]

@@ -1188,6 +1188,7 @@ fn selection_contains(selection: &patchset::Selection, id: &patchset::ItemId) ->
     match id {
         patchset::ItemId::Region => selection.region,
         patchset::ItemId::Pi(name) => selection.pi.contains(name),
+        patchset::ItemId::Clawgod(name) => selection.clawgod.contains(name),
     }
 }
 
@@ -1197,6 +1198,11 @@ fn toggle_selection(selection: &mut patchset::Selection, id: &patchset::ItemId) 
         patchset::ItemId::Pi(name) => {
             if !selection.pi.remove(name) {
                 selection.pi.insert(name);
+            }
+        }
+        patchset::ItemId::Clawgod(name) => {
+            if !selection.clawgod.remove(name) {
+                selection.clawgod.insert(name);
             }
         }
     }
@@ -1213,6 +1219,9 @@ fn full_selection(items: &[patchset::Item]) -> patchset::Selection {
             patchset::ItemId::Region => selection.region = true,
             patchset::ItemId::Pi(name) => {
                 selection.pi.insert(name);
+            }
+            patchset::ItemId::Clawgod(name) => {
+                selection.clawgod.insert(name);
             }
         }
     }
@@ -1956,5 +1965,47 @@ pub fn run_app() {
                 std::thread::sleep(std::time::Duration::from_millis(400));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: patchset::ItemId, available: usize) -> patchset::Item {
+        patchset::Item {
+            id,
+            title: "",
+            effect: "",
+            available,
+            on: 0,
+            off: available,
+        }
+    }
+
+    /// Пункты clawgod проходят через тот же экран, что и пункты Pi: отмечаются
+    /// по одному, снимаются повторным выбором и попадают в «включить все».
+    #[test]
+    fn clawgod_items_are_toggled_like_pi_items() {
+        let id = patchset::ItemId::Clawgod("captcha");
+        let mut selection = patchset::Selection::default();
+        assert!(!selection_contains(&selection, &id));
+        toggle_selection(&mut selection, &id);
+        assert!(selection_contains(&selection, &id));
+        assert!(selection.clawgod.contains("captcha"));
+        toggle_selection(&mut selection, &id);
+        assert!(!selection_contains(&selection, &id));
+        assert!(selection.clawgod.is_empty());
+
+        let items = vec![
+            item(patchset::ItemId::Clawgod("access_control"), 1),
+            item(patchset::ItemId::Clawgod("captcha"), 0),
+        ];
+        let all = full_selection(&items);
+        assert!(all.clawgod.contains("access_control"));
+        assert!(
+            !all.clawgod.contains("captcha"),
+            "пункт, отсутствующий в этой версии, отмечен"
+        );
     }
 }
