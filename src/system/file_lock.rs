@@ -153,7 +153,8 @@ fn owned_application(executable: &std::path::Path, paths: &[PathBuf]) -> bool {
             .replace('/', "\\")
             .to_ascii_lowercase()
     };
-    if (name.starts_with("language_server") || name == "agy.exe" || name.starts_with("agy-"))
+    if (name.starts_with("language_server")
+        || (name != "antigravity.exe" && crate::core::detector::is_agy_cli_name(&name)))
         && name.ends_with(".exe")
     {
         return paths.iter().any(|p| normalize(p) == normalize(executable));
@@ -340,48 +341,41 @@ fn parse_lsof(
     Ok(result)
 }
 
-/// The document portal and gvfs, and only those: they are mounted at a path
-/// built from a numeric uid, so anything else claiming that shape is not one.
-#[cfg(any(target_os = "linux", test))]
-fn is_fuse_portal(filesystem: &str, mount: &str) -> bool {
-    let directory = match filesystem {
-        "fuse.portal" => "doc",
-        "fuse.gvfsd-fuse" => "gvfs",
-        _ => return false,
-    };
-    let Some(uid) = mount
-        .strip_prefix("/run/user/")
-        .and_then(|rest| rest.strip_suffix(&format!("/{directory}")))
-    else {
-        return false;
-    };
-    !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) && uid.parse::<u32>().is_ok()
-}
+#[cfg(target_os = "linux")]
+fn path_is_on_fuse(path: &std::path::Path) -> Result<bool, std::io::Error> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
 
-/// An AppImage extracts itself into `<tmp>/.mount_<name>XXXXXX`, and lsof names
-/// such a filesystem after the AppImage file itself, so only the mount point
-/// says what kind of mount it is.
-#[cfg(any(target_os = "linux", test))]
-fn is_appimage_mount(filesystem: &str, mount: &str) -> bool {
-    if !filesystem.starts_with("fuse.") {
-        return false;
+    const FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
+    const FUSE_CTL_SUPER_MAGIC: u64 = 0x6573_5543;
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    if unsafe { libc::statfs(c_path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
     }
-    let path = std::path::Path::new(mount);
-    if !path
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with(".mount_"))
-    {
-        return false;
-    }
-    // The runtime mounts inside the temp directory, wherever TMPDIR points it.
-    path.parent().is_some_and(|parent| {
-        parent == std::env::temp_dir()
-            || parent.file_name().is_some_and(|name| name == "tmp")
-    })
+    let fs_type = unsafe { stat.assume_init() }.f_type as u64;
+    Ok(matches!(fs_type, FUSE_SUPER_MAGIC | FUSE_CTL_SUPER_MAGIC))
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn linux_lsof_stderr_is_safe(stderr: &str, paths: &[PathBuf]) -> bool {
+    #[cfg(target_os = "linux")]
+    let is_on_fuse = |path: &std::path::Path| path_is_on_fuse(path).unwrap_or(true);
+    #[cfg(not(target_os = "linux"))]
+    let is_on_fuse = |_: &std::path::Path| false;
+    linux_lsof_stderr_is_safe_with(stderr, paths, is_on_fuse)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_lsof_stderr_is_safe_with(
+    stderr: &str,
+    paths: &[PathBuf],
+    is_on_fuse: impl Fn(&std::path::Path) -> bool,
+) -> bool {
+    use std::path::{Component, Path};
+
+    const WSLG_PREFIX: &str = "/mnt/wslg";
     let mut incomplete_expected = false;
     for line in stderr
         .lines()
@@ -398,22 +392,44 @@ fn linux_lsof_stderr_is_safe(stderr: &str, paths: &[PathBuf]) -> bool {
         else {
             return false;
         };
-        // Two kinds of unstatable FUSE mount are worth ignoring at all: the
-        // per-user desktop portals and an AppImage's own runtime mount. Every
-        // other stat() failure stays fatal, and both kinds still have to be
-        // unrelated to the targets, checked below.
-        if !is_fuse_portal(filesystem, mount) && !is_appimage_mount(filesystem, mount) {
+        let is_fuse_fs = filesystem == "fuse"
+            || filesystem.strip_prefix("fuse.").is_some_and(|sub| {
+                !sub.is_empty() && !sub.bytes().any(|b| b.is_ascii_whitespace())
+            });
+        if !is_fuse_fs {
             return false;
         }
-        // These desktop mounts are unrelated only when every target can be
-        // resolved outside them. Preserve errors for targets reached via links.
-        let mount = std::path::Path::new(mount);
+        let mount_path = Path::new(mount);
+        if !mount.starts_with('/')
+            || mount_path.components().count() <= 1
+            || mount_path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        {
+            return false;
+        }
+        // WSLg can expose /run/user/<uid>/... under /mnt/wslg as well. Check
+        // both aliases even if lsof reports only one, reject unresolved
+        // symlinks, and reject any target that itself resides on FUSE.
+        let stripped_wslg = mount
+            .strip_prefix(WSLG_PREFIX)
+            .filter(|rest| rest.starts_with('/'));
+        let prefixed_wslg = mount
+            .starts_with("/run/user/")
+            .then(|| PathBuf::from(format!("{WSLG_PREFIX}{mount}")));
+        let in_mount = |path: &Path| {
+            path.starts_with(mount_path)
+                || stripped_wslg.is_some_and(|alias| path.starts_with(alias))
+                || prefixed_wslg
+                    .as_ref()
+                    .is_some_and(|alias| path.starts_with(alias))
+        };
         if paths.is_empty()
             || paths.iter().any(|path| {
-                path.starts_with(mount)
-                    || path
-                        .canonicalize()
-                        .map_or(true, |resolved| resolved.starts_with(mount))
+                in_mount(path)
+                    || path.canonicalize().map_or(true, |resolved| {
+                        in_mount(&resolved) || is_on_fuse(&resolved)
+                    })
             })
         {
             return false;
@@ -538,41 +554,32 @@ mod mac_lock_tests {
     }
 
     #[test]
-    fn only_unrelated_desktop_fuse_warnings_are_safe() {
+    fn only_unrelated_fuse_warnings_are_safe() {
         let target = tempfile::NamedTempFile::new().unwrap();
         let paths = [target.path().to_path_buf()];
         let warnings = "lsof: WARNING: can't stat() fuse.portal file system /run/user/1000/doc\n\
                         Output information may be incomplete.\n\
                         lsof: WARNING: can't stat() fuse.gvfsd-fuse file system /run/user/1000/gvfs\n\
+                        Output information may be incomplete.\n\
+                        lsof: WARNING: can't stat() fuse.rclone file system /mnt/yandex\n\
+                        Output information may be incomplete.\n\
+                        lsof: WARNING: can't stat() fuse.sshfs file system /mnt/remote\n\
                         Output information may be incomplete.";
         assert!(super::linux_lsof_stderr_is_safe(warnings, &paths));
-        // An unrelated AppImage runtime mount breaks stat() the same way, on a
-        // path chosen by the desktop's TMPDIR rather than /run/user.
-        let appimage = "lsof: WARNING: can't stat() fuse.SCSKiller-x86_64.AppImage \
-                        file system /tmp/.mount_SCSKilonOhJn\n\
-                        Output information may be incomplete.\n\
-                        lsof: WARNING: can't stat() fuse.My Tool-x86_64.AppImage \
-                        file system /mnt/aosp/tmp/.mount_MyToolaaaa\n\
-                        Output information may be incomplete.";
-        assert!(super::linux_lsof_stderr_is_safe(appimage, &paths));
-        assert!(super::linux_lsof_stderr_is_safe(
-            &format!("{warnings}\n{appimage}"),
-            &paths
+        // Targets residing on FUSE itself must still fail closed even if the path
+        // does not lexically match the warned mount (e.g. bind mounts).
+        assert!(!super::linux_lsof_stderr_is_safe_with(
+            warnings,
+            &paths,
+            |_| true,
         ));
-        assert!(!super::linux_lsof_stderr_is_safe(
-            appimage,
-            &[PathBuf::from("/tmp/.mount_SCSKilonOhJn/agy")]
-        ));
-        assert!(!super::linux_lsof_stderr_is_safe(appimage, &[]));
         for stderr in [
-            "lsof: WARNING: can't stat() ext4 file system /tmp/.mount_app",
-            "lsof: WARNING: can't stat() fuse.sshfs file system /home/user/.mount_app",
-            "lsof: WARNING: can't stat() fuse.squashfuse file system /tmp/mount_app",
-            "lsof: WARNING: can't stat() fuse.sshfs file system /run/user/1000/gvfs",
-            "lsof: WARNING: can't stat() fuse.sshfs file system /run/user/1000/gvfs",
-            "lsof: WARNING: can't stat() fuse.portal file system /opt/doc",
-            "lsof: WARNING: can't stat() fuse.portal file system /run/user/invalid/doc",
-            "lsof: WARNING: can't stat() fuse.portal file system /run/user/1000/doc/subdir",
+            "lsof: WARNING: can't stat() ext4 file system /opt",
+            "lsof: WARNING: can't stat() nfs file system /mnt/share",
+            "lsof: WARNING: can't stat() fuse. file system /mnt/yandex",
+            "lsof: WARNING: can't stat() fuse.rclone file system /",
+            "lsof: WARNING: can't stat() fuse.rclone file system relative/path",
+            "lsof: WARNING: can't stat() fuse.rclone file system /mnt/../yandex",
             "lsof: WARNING: permission denied",
             "Output information may be incomplete.",
         ] {
@@ -589,6 +596,10 @@ mod mac_lock_tests {
         assert!(!super::linux_lsof_stderr_is_safe(
             warnings,
             &[PathBuf::from("/run/user/1000/doc/agy")]
+        ));
+        assert!(!super::linux_lsof_stderr_is_safe(
+            warnings,
+            &[PathBuf::from("/mnt/yandex/agy")]
         ));
         assert!(!super::linux_lsof_stderr_is_safe(
             warnings,
@@ -613,6 +624,51 @@ mod mac_lock_tests {
         }
         #[cfg(not(target_os = "linux"))]
         assert!(super::parse_lsof(Some(1), "", warnings, &paths).is_err());
+    }
+
+    #[test]
+    fn wslg_portal_warnings_preserve_file_lock_checks() {
+        let target = tempfile::NamedTempFile::new().unwrap();
+        let paths = [target.path().to_path_buf()];
+        let local = "lsof: WARNING: can't stat() fuse.portal file system /run/user/1000/doc\n\
+                     Output information may be incomplete.";
+        let wslg =
+            "lsof: WARNING: can't stat() fuse.portal file system /mnt/wslg/run/user/1000/doc\n\
+                    Output information may be incomplete.";
+        let warnings = format!("{local}\n{wslg}");
+        let error = format!("{warnings}\nlsof: permission denied");
+
+        assert!(super::linux_lsof_stderr_is_safe(&warnings, &paths));
+        assert!(!super::linux_lsof_stderr_is_safe(&error, &paths));
+        assert!(!super::linux_lsof_stderr_is_safe(
+            &wslg.replace("fuse.portal", "ext4"),
+            &paths,
+        ));
+        for (warning, locked_path) in [
+            (wslg, "/run/user/1000/doc/agy"),
+            (local, "/mnt/wslg/run/user/1000/doc/agy"),
+        ] {
+            assert!(!super::linux_lsof_stderr_is_safe(
+                warning,
+                &[PathBuf::from(locked_path)],
+            ));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            assert!(super::parse_lsof(Some(1), "", &warnings, &paths)
+                .unwrap()
+                .is_empty());
+            let busy = wait_for_holders_to_exit(
+                || super::parse_lsof(Some(1), "p123\ncagy\n", &warnings, &paths),
+                Duration::ZERO,
+            )
+            .unwrap_err();
+            assert!(busy.contains("agy (PID 123)"), "{busy}");
+            let failed = super::parse_lsof(Some(1), "", &error, &paths).unwrap_err();
+            assert!(failed.contains("permission denied"), "{failed}");
+            assert!(super::parse_lsof(Some(2), "", &warnings, &paths).is_err());
+        }
     }
 
     #[cfg(target_os = "macos")]

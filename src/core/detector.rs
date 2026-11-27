@@ -3,7 +3,7 @@ use crate::core::patcher::BinaryState;
 use crate::system::env::expand_env_vars;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TargetKind {
     LanguageServer,
     IdeMainJs,
@@ -18,9 +18,26 @@ pub struct FoundTarget {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DiscoverySource {
+    Manual,
+    Standard,
+    Path,
+}
+
+impl DiscoverySource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Standard => "standard",
+            Self::Path => "path",
+        }
+    }
+}
+
 pub(crate) fn is_agy_cli_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    matches!(
+    if matches!(
         name.as_str(),
         "agy"
             | "agy.exe"
@@ -28,13 +45,56 @@ pub(crate) fn is_agy_cli_name(name: &str) -> bool {
             | "antigravity.exe"
             | "antigravity-cli"
             | "antigravity-cli.exe"
-    ) || ((name.starts_with("agy-") || name.starts_with("antigravity-cli-"))
-        && Path::new(&name)
-            .extension()
-            .is_none_or(|extension| extension == "exe"))
+    ) {
+        return true;
+    }
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    if !Path::new(stem).extension().is_none_or(|extension| {
+        extension
+            .to_str()
+            .is_some_and(|ext| !ext.is_empty() && ext.chars().all(|c| c.is_ascii_digit()))
+    }) {
+        return false;
+    }
+    let Some(suffix) = stem
+        .strip_prefix("agy-")
+        .or_else(|| stem.strip_prefix("antigravity-cli-"))
+    else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.split(['-', '_']).all(is_cli_suffix_token)
 }
 
-const CLI_NAMES: [&str; 6] = [
+fn is_cli_suffix_token(token: &str) -> bool {
+    if matches!(
+        token,
+        "cli"
+            | "x64"
+            | "x86_64"
+            | "amd64"
+            | "arm"
+            | "arm64"
+            | "aarch64"
+            | "win"
+            | "win32"
+            | "win64"
+            | "windows"
+            | "mac"
+            | "macos"
+            | "darwin"
+            | "linux"
+            | "gnu"
+            | "musl"
+            | "universal"
+    ) {
+        return true;
+    }
+    let version = token.strip_prefix('v').unwrap_or(token);
+    version.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+pub(super) const CLI_NAMES: [&str; 6] = [
     "agy.exe",
     "agy",
     "antigravity-cli.exe",
@@ -115,7 +175,29 @@ fn is_already_contained(installs: &[PathBuf], candidate: &Path) -> bool {
 }
 
 pub fn find_installations() -> Vec<PathBuf> {
-    let mut installs = Vec::new();
+    find_installations_with_sources()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
+}
+
+pub fn find_installations_with_sources() -> Vec<(PathBuf, DiscoverySource)> {
+    find_installations_with(super::install_paths::saved())
+}
+
+/// Whether discovery finds `path` without the user's saved paths, so that
+/// forgetting a saved path does not hide it from status and rollback.
+pub fn found_automatically(path: &Path) -> bool {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    find_installations_with(Vec::new()).iter().any(|(root, _)| {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        path.starts_with(&root)
+    })
+}
+
+fn find_installations_with(saved: Vec<PathBuf>) -> Vec<(PathBuf, DiscoverySource)> {
+    let mut installs: Vec<PathBuf> = saved.into_iter().filter(|path| path.exists()).collect();
+    let manual_count = installs.len();
 
     #[cfg(target_os = "windows")]
     {
@@ -146,6 +228,12 @@ pub fn find_installations() -> Vec<PathBuf> {
             let p = expand_env_vars(c);
             if p.exists() && p.is_dir() && !is_already_contained(&installs, &p) {
                 installs.push(p);
+            }
+        }
+
+        for path in super::windows_installations::find() {
+            if !is_already_contained(&installs, &path) {
+                installs.push(path);
             }
         }
 
@@ -310,6 +398,7 @@ pub fn find_installations() -> Vec<PathBuf> {
         }
     }
 
+    let standard_end = installs.len();
     // Discover native CLI installations outside the fixed application folders.
     // Only inspect named executables; never recursively scan every PATH directory.
     for path in cli_files_in_dirs(&cli_search_dirs()) {
@@ -318,6 +407,19 @@ pub fn find_installations() -> Vec<PathBuf> {
         }
     }
     installs
+        .into_iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let source = if index < manual_count {
+                DiscoverySource::Manual
+            } else if index < standard_end {
+                DiscoverySource::Standard
+            } else {
+                DiscoverySource::Path
+            };
+            (path, source)
+        })
+        .collect()
 }
 
 fn cli_search_dirs() -> Vec<PathBuf> {
@@ -346,10 +448,27 @@ fn cli_search_includes_ide_managed_installations() {
 /// resurrect files or finalize transactions.
 pub fn recover_installations() -> Result<(), String> {
     recover_cli_in_dirs(&cli_search_dirs())?;
+    // An interrupted write can temporarily hide a manually selected file.
+    for path in super::install_paths::saved() {
+        if !path.exists() && path.parent().is_some_and(Path::is_dir) {
+            recover_targets_in_path(&path)?;
+        }
+    }
     for root in find_installations() {
         recover_targets_in_path(&root)?;
     }
     Ok(())
+}
+
+pub fn find_installation_targets(installs: &[PathBuf]) -> Vec<FoundTarget> {
+    let mut seen = std::collections::HashSet::new();
+    installs
+        .iter()
+        .flat_map(|root| find_targets_in_path(root))
+        .filter(|target| {
+            seen.insert(std::fs::canonicalize(&target.path).unwrap_or_else(|_| target.path.clone()))
+        })
+        .collect()
 }
 
 fn recover_cli_in_dirs(dirs: &[PathBuf]) -> Result<(), String> {
@@ -398,6 +517,10 @@ fn unavailable_cli_search_root(error: &std::io::Error) -> bool {
 /// Restore claimed files before target discovery, including an explicit path
 /// whose filename disappeared when the previous process was interrupted.
 pub fn recover_targets_in_path(root: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if let Some(app) = crate::system::macos_app::bundle(root).filter(|app| *app != root) {
+        recover_bundle_transactions(app, root)?;
+    }
     match std::fs::symlink_metadata(root) {
         Ok(metadata) if metadata.file_type().is_symlink() => Ok(()),
         Ok(metadata) if metadata.is_dir() => recover_directory(root, 0, 8, None, false),
@@ -405,6 +528,50 @@ pub fn recover_targets_in_path(root: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => recover_explicit_file(root),
         Err(error) => Err(format!("{}: {error}", root.display())),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn recover_bundle_transactions(app: &Path, root: &Path) -> Result<(), String> {
+    use crate::system::macos_app;
+    let directory = macos_app::transactions(app);
+    if !macos_app::transaction_directory_exists(&directory)? {
+        return Ok(());
+    }
+    let root = std::fs::canonicalize(root)
+        .or_else(|_| macos_app::resolved_file(root))
+        .map_err(|error| error.to_string())?;
+    for entry in std::fs::read_dir(directory).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let marker = dir.join("PENDING");
+        let captured = dir.join("captured");
+        if dir.join("COMMITTED").exists() || !regular_file(&marker) || !regular_file(&captured) {
+            continue;
+        }
+        let marker = std::fs::read(marker).map_err(|error| error.to_string())?;
+        let Some(path) =
+            macos_app::pending_target(app, &marker).filter(|path| path.starts_with(&root))
+        else {
+            continue;
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&format!(".{name}.ag-transaction-"))
+            && recovery_kind(&name, &captured).is_some()
+        {
+            crate::system::fs_utils::recover_pending(&path)?;
+        }
+    }
+    Ok(())
 }
 
 fn recover_explicit_file(path: &Path) -> Result<(), String> {
@@ -445,6 +612,10 @@ fn recover_directory(
     if std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.file_type().is_symlink())
     {
         return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if !cli_only && crate::system::macos_app::bundle(directory) == Some(directory) {
+        recover_bundle_transactions(directory, directory)?;
     }
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -575,7 +746,7 @@ fn regular_file_under(root: &Path, path: &Path) -> bool {
     regular_file(path)
 }
 
-fn native_cli(path: &Path, name: &str) -> bool {
+pub(super) fn native_cli(path: &Path, name: &str) -> bool {
     if !is_agy_cli_name(name) || !regular_file(path) || !native_executable(path) {
         return false;
     }
@@ -804,9 +975,13 @@ pub fn find_targets_in_path(root: &Path) -> Vec<FoundTarget> {
     }
 
     if let Some(asar) = find_asar_in_path(root) {
-        if !targets
-            .iter()
-            .any(|t: &FoundTarget| same_target_path(&t.path, &asar))
+        // The separate Antigravity app also ships resources/app.asar without IDE
+        // main-process code. Skip verified non-IDE archives while keeping
+        // unreadable/damaged archives visible for diagnostics.
+        if crate::core::asar::has_ide_entry(&asar) != Some(false)
+            && !targets
+                .iter()
+                .any(|t: &FoundTarget| same_target_path(&t.path, &asar))
         {
             let name = asar
                 .file_name()
@@ -860,7 +1035,32 @@ fn walk_targets(dir: &Path, depth: usize, max_depth: usize, targets: &mut Vec<Fo
                     | "logs"
                     | "dist"
                     | "obj"
-            ) {
+                    // Electron/VS Code user data: caches, editor history and
+                    // per-workspace state grow with use and hold no executables.
+                    | "CachedData"
+                    | "CachedExtensionVSIXs"
+                    | "CachedProfilesData"
+                    | "History"
+                    | "workspaceStorage"
+                    | "Service Worker"
+                    | "WebStorage"
+                    | "Partitions"
+                    | "Shared Dictionary"
+                    | "ShaderCache"
+                    | "GrShaderCache"
+                    | "GPUPersistentCache"
+                    | "DawnCache"
+                    | "DawnGraphiteCache"
+                    | "DawnWebGPUCache"
+                    // Antigravity agent data in ~/.gemini/antigravity.
+                    | "brain"
+                    | "conversations"
+                    | "annotations"
+                    | "scratch"
+                    | "crashes"
+                    | "persistent_terminals"
+            ) || file_name.ends_with(".ag-backups")
+            {
                 continue;
             }
             walk_targets(&entry.path(), depth + 1, max_depth, targets);
@@ -933,6 +1133,36 @@ fn update_pi_mode_state(
 mod detection_tests {
     use super::*;
 
+    #[test]
+    fn walk_skips_user_data_trees_but_finds_unconventional_install_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let wanted = root
+            .path()
+            .join("custom/layout/resources/app/extensions/antigravity/bin");
+        std::fs::create_dir_all(&wanted).unwrap();
+        std::fs::write(wanted.join("language_server_windows_x64.exe"), b"x").unwrap();
+        for skipped in [
+            "brain/123/bin",
+            "User/History/abc",
+            "User/workspaceStorage/hash",
+            "CachedData/1.0",
+            "language_server.exe.ag-backups",
+        ] {
+            let dir = root.path().join(skipped);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("language_server_windows_x64.exe"), b"x").unwrap();
+        }
+        let mut targets = Vec::new();
+        walk_targets(root.path(), 0, 8, &mut targets);
+        assert_eq!(
+            targets.len(),
+            1,
+            "{:?}",
+            targets.iter().map(|t| &t.path).collect::<Vec<_>>()
+        );
+        assert!(targets[0].path.starts_with(&wanted));
+    }
+
     fn pending_fixture(path: &Path, bytes: &[u8]) -> PathBuf {
         let name = path.file_name().unwrap().to_string_lossy();
         let transaction = path
@@ -960,6 +1190,25 @@ mod detection_tests {
             assert_eq!(targets.len(), 1);
             assert_eq!(targets[0].kind, TargetKind::AgyCli);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn interrupted_bundle_file_is_discovered_from_the_external_transaction() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("Antigravity.app");
+        let path = app.join("Contents/Resources/bin/agy");
+        let original = cli_fixture(true, false);
+        let source = pending_fixture(&path, &original);
+        let external = crate::system::macos_app::transactions(&app);
+        std::fs::create_dir(&external).unwrap();
+        let stage = external.join(source.file_name().unwrap());
+        std::fs::rename(&source, &stage).unwrap();
+        std::fs::write(stage.join("PENDING"), b"Contents/Resources/bin/agy").unwrap();
+        assert!(find_targets_in_path(&app).is_empty());
+        recover_targets_in_path(&app).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(find_targets_in_path(&app).len(), 1);
     }
 
     #[test]
@@ -1192,6 +1441,53 @@ mod detection_tests {
         assert_eq!(status.ide_status, Some(BinaryState::Unknown));
     }
     #[test]
+    fn app_archive_without_ide_code_does_not_set_ide_status() {
+        fn archive(dir: &str) -> Vec<u8> {
+            let js = b"// main process";
+            let header = serde_json::to_vec(&serde_json::json!({"files": {dir: {"files": {
+                "main.js": {"size": js.len(), "offset": "0"}}}}}))
+            .unwrap();
+            let header_size = 8 + (header.len() + 3) / 4 * 4;
+            let mut data = Vec::new();
+            for value in [
+                4,
+                header_size as u32,
+                (header_size - 4) as u32,
+                header.len() as u32,
+            ] {
+                data.extend(value.to_le_bytes());
+            }
+            data.extend(header);
+            data.resize(8 + header_size, 0);
+            data.extend(js);
+            data
+        }
+        let root = tempfile::tempdir().unwrap();
+        let roots = vec![root.path().to_path_buf()];
+        let asar = root.path().join("resources/app.asar");
+        std::fs::create_dir_all(asar.parent().unwrap()).unwrap();
+
+        // The separate Antigravity app: Electron code under dist/.
+        std::fs::write(&asar, archive("dist")).unwrap();
+        let status = status_for_installations(&roots);
+        assert_eq!(status.ide_status, None);
+        assert!(status.ide_installations.is_empty());
+
+        // An IDE archive with an unrecognised main.js still needs a check.
+        std::fs::write(&asar, archive("out")).unwrap();
+        assert_eq!(
+            status_for_installations(&roots).ide_status,
+            Some(BinaryState::Unknown)
+        );
+
+        // An unreadable archive is not silently dropped either.
+        std::fs::write(&asar, b"not an archive").unwrap();
+        assert_eq!(
+            status_for_installations(&roots).ide_status,
+            Some(BinaryState::Unknown)
+        );
+    }
+    #[test]
     fn cli_scripts_and_backups_are_not_binary_patch_targets() {
         let root = tempfile::tempdir().unwrap();
         for name in ["agy", "agy-helper.js", "agy-x64.exe.bak"] {
@@ -1236,7 +1532,10 @@ mod detection_tests {
         std::fs::write(&cli, cli_fixture(true, false)).unwrap();
         for (name, contents) in [
             ("Antigravity.exe", cli_fixture(false, false)),
-            ("agy-fake.exe", cli_fixture(true, true)),
+            ("agy-x64.exe", cli_fixture(true, true)),
+            ("agy-desktop-rtc", cli_fixture(true, false)),
+            ("agy-desktop-rtc.exe", cli_fixture(true, false)),
+            ("agy-helper", cli_fixture(true, false)),
             ("agy-helper.js", cli_fixture(true, false)),
             ("agy-x64.exe.bak", cli_fixture(true, false)),
             ("antigravity.exe.old", cli_fixture(true, false)),
@@ -1256,6 +1555,40 @@ mod detection_tests {
             cli_files_in_dirs(&[nested]),
             vec![std::fs::canonicalize(cli).unwrap()]
         );
+    }
+
+    #[test]
+    fn cli_name_matcher_skips_desktop_helpers_and_keeps_cli_variants() {
+        for accepted in [
+            "agy",
+            "agy.exe",
+            "antigravity",
+            "antigravity.exe",
+            "antigravity-cli",
+            "antigravity-cli.exe",
+            "agy-x64.exe",
+            "agy-arm64",
+            "agy-darwin-arm64",
+            "agy-windows-x64.exe",
+            "agy-linux-amd64",
+            "agy-1.5.18",
+            "antigravity-cli-arm64",
+        ] {
+            assert!(is_agy_cli_name(accepted), "should accept {accepted}");
+        }
+        for rejected in [
+            "agy-desktop-rtc",
+            "agy-desktop-rtc.exe",
+            "agy-helper",
+            "agy-updater",
+            "agy-mcp",
+            "agy-desktop-rtc.bak",
+            "agy-x64.exe.bak",
+            "agy-x64.js",
+            "antigravity-cli-helper",
+        ] {
+            assert!(!is_agy_cli_name(rejected), "should reject {rejected}");
+        }
     }
 
     fn assert_official_fixture_discovery(variable: &str) {
@@ -1320,6 +1653,7 @@ pub fn get_quick_status() -> SystemComponentsStatus {
 fn status_for_installations(installs: &[PathBuf]) -> SystemComponentsStatus {
     let mut status = SystemComponentsStatus::default();
     status.has_installations = !installs.is_empty();
+    let mut scanned = std::collections::HashSet::new();
 
     for inst in installs {
         let app = if inst.join("Contents").is_dir() {
@@ -1361,6 +1695,19 @@ fn status_for_installations(installs: &[PathBuf]) -> SystemComponentsStatus {
         }
         let targets = find_targets_in_path(inst);
         for t in targets {
+            // A CLI on PATH can also sit under an installation root; scan each
+            // large executable once per status refresh.
+            let canonical = std::fs::canonicalize(&t.path).unwrap_or_else(|_| t.path.clone());
+            if !scanned.insert((canonical, t.kind)) {
+                continue;
+            }
+            // The separate Antigravity app also ships resources/app.asar; an
+            // archive without IDE code says nothing about the IDE.
+            if t.kind == TargetKind::IdeAsar
+                && crate::core::asar::has_ide_entry(&t.path) == Some(false)
+            {
+                continue;
+            }
             let state = crate::core::patcher::check_target_state(&t);
             match t.kind {
                 TargetKind::LanguageServer => {

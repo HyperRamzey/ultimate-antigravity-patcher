@@ -29,7 +29,7 @@ case "$OS" in
     esac
     ;;
   *)
-    printf 'Error: Unsupported OS: %s (Windows users should use unlock_and_restore.ps1 or the .exe binary)\n' "$OS" >&2
+    printf 'Error: Unsupported OS: %s (on Windows download ultimate-antigravity-patcher.exe)\n' "$OS" >&2
     exit 1
     ;;
 esac
@@ -38,20 +38,26 @@ DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${BIN_NAME}"
 
 printf '==> Ultimate Antigravity Patcher Installer\n'
 printf 'Detected OS: %s, Architecture: %s\n' "$OS" "$ARCH"
-printf 'Downloading: %s\n' "$DOWNLOAD_URL"
 
 TMP_DIR="$(mktemp -d)"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
 
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/ultimate-antigravity-patcher"
-elif command -v wget >/dev/null 2>&1; then
-  wget -qO "$TMP_DIR/ultimate-antigravity-patcher" "$DOWNLOAD_URL"
-else
-  printf 'Error: curl or wget is required to download.\n' >&2
-  exit 1
-fi
+# Downloads a file of the latest release; fails when it is not there.
+download() {
+  local url="https://github.com/${REPO}/releases/latest/download/$1"
+  printf 'Downloading: %s\n' "$url"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$url" -o "$TMP_DIR/ultimate-antigravity-patcher"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$TMP_DIR/ultimate-antigravity-patcher" "$url"
+  else
+    printf 'Error: curl or wget is required to download.\n' >&2
+    exit 1
+  fi
+}
+
+download "$BIN_NAME"
 
 chmod +x "$TMP_DIR/ultimate-antigravity-patcher"
 

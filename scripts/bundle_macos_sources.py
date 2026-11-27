@@ -64,13 +64,13 @@ if ! xcode-select -p >/dev/null 2>&1; then
   printf '%s\n' 'Нужны инструменты разработчика Apple. Выполните xcode-select --install, завершите установку и повторите запуск.' >&2
   exit 1
 fi
-cargo_bin="$(command -v cargo || true)"
-if [[ -z "$cargo_bin" ]]; then
-  candidate="${CARGO_HOME:-$HOME/.cargo}/bin/cargo"
-  if [[ -x "$candidate" ]]; then
-    cargo_bin="$candidate"
-    export PATH="$(cd -- "$(dirname -- "$candidate")" && pwd):$PATH"
-  fi
+cargo_bin=""
+candidate="${CARGO_HOME:-$HOME/.cargo}/bin/cargo"
+if [[ -x "$candidate" ]]; then
+  cargo_bin="$candidate"
+  export PATH="$(cd -- "$(dirname -- "$candidate")" && pwd):$PATH"
+else
+  cargo_bin="$(command -v cargo || true)"
 fi
 if [[ -z "$cargo_bin" ]]; then
   printf '%s\n' 'Нужен Rust: установите его по инструкции https://rust-lang.org/tools/install/ и повторите запуск.' >&2

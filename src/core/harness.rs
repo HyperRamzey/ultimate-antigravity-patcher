@@ -284,15 +284,18 @@ fn locate(bytes: &[u8], patch: &PromptPatch) -> (Vec<(usize, usize)>, usize) {
 /// влезла даже короткая форма: они остаются нетронутыми, а не обрезаются.
 /// План по явным диапазонам. `selected == None` — все известные участки;
 /// иначе только перечисленные (экран выбора точечных патчей).
-pub(crate) fn plan_in(data: &[u8], ranges: &[(usize, usize)]) -> Result<Plan, String> {
+pub(crate) fn plan_in<'a>(
+    data: &'a [u8],
+    ranges: &[(usize, usize)],
+) -> Result<Plan<'a>, String> {
     plan_with(data, ranges, None)
 }
 
-fn plan_with(
-    data: &[u8],
+fn plan_with<'a>(
+    data: &'a [u8],
     ranges: &[(usize, usize)],
     selected: Option<&std::collections::BTreeSet<&str>>,
-) -> Result<Plan, String> {
+) -> Result<Plan<'a>, String> {
     let tools = dedicated_tools(data);
     let mut output = data.to_vec();
     let mut groups = Vec::new();
@@ -360,14 +363,14 @@ fn plan_with(
         profile.push_str(&format!("+{skipped}skipped"));
     }
     Ok(Plan {
-        data: output,
+        data: output.into(),
         changes,
         existing,
         profile,
     })
 }
 
-pub(crate) fn plan(data: &[u8]) -> Result<Plan, String> {
+pub(crate) fn plan(data: &[u8]) -> Result<Plan<'_>, String> {
     let ranges = data_sections(data)?;
     plan_in(data, &ranges)
 }
@@ -448,10 +451,10 @@ pub fn span_positions(data: &[u8]) -> Vec<(usize, usize)> {
 
 /// План, сокращающий только выбранные участки. Основа — исходные байты файла,
 /// поэтому снятие участка означает просто его отсутствие в списке.
-pub fn plan_selected(
-    data: &[u8],
+pub fn plan_selected<'a>(
+    data: &'a [u8],
     selected: &std::collections::BTreeSet<&str>,
-) -> Result<Plan, String> {
+) -> Result<Plan<'a>, String> {
     let ranges = data_sections(data)?;
     plan_with(data, &ranges, Some(selected))
 }
@@ -551,7 +554,7 @@ pub fn apply_target(target: &FoundTarget) -> Result<PatchOutcome, String> {
         };
     }
     ensure_file_closed(&target.path)?;
-    let after = prepare_for_write(&target.path, p.data, target.kind)?;
+    let after = prepare_for_write(&target.path, p.data.into_owned(), target.kind)?;
     crate::system::journal::apply(&target.path, Some(&before), &after, &p.profile)?;
     Ok(PatchOutcome::Changed(p.changes))
 }
@@ -695,7 +698,7 @@ mod tests {
     #[test]
     fn mixed_state_counts_stock_and_patched_together() {
         let data = harness_text(None);
-        let mut patched = plan_in(&data, &whole(&data)).unwrap().data;
+        let mut patched = plan_in(&data, &whole(&data)).unwrap().data.into_owned();
         let at = find(&patched, patch_named("ki_check_first").marker, 0).unwrap();
         patched[at..at + patch_named("ki_check_first").start.len()]
             .copy_from_slice(patch_named("ki_check_first").start);
@@ -815,7 +818,7 @@ mod tests {
             "есть участки, куда не влезла даже короткая форма: {}",
             first.profile
         );
-        let changed = stock.iter().zip(&first.data).filter(|(a, b)| a != b).count();
+        let changed = stock.iter().zip(first.data.iter()).filter(|(a, b)| a != b).count();
         assert!(changed > 0 && changed <= stock.len() / 1000, "изменено {changed} байт");
         assert_eq!(state_for_data(&stock), HarnessState::Off);
         assert_eq!(state_for_data(&first.data), HarnessState::On);
@@ -829,7 +832,7 @@ mod tests {
         for &(start, end) in &ranges {
             allowed[start..end].fill(true);
         }
-        for (index, (a, b)) in stock.iter().zip(&first.data).enumerate() {
+        for (index, (a, b)) in stock.iter().zip(first.data.iter()).enumerate() {
             if a != b {
                 assert!(allowed[index], "изменён байт {index:#x} вне data-секций");
             }

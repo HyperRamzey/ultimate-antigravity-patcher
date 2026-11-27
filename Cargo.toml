@@ -1,8 +1,8 @@
 [package]
 name = "ultimate-antigravity-patcher"
-version = "2.6.0"
-edition = "2021"
-rust-version = "1.89"
+version = "3.1.0"
+edition = "2024"
+rust-version = "1.100"
 authors = ["Ultimate Antigravity Patcher Contributors", "Antigravity Contributors"]
 license = "MIT"
 description = "Ultimate Antigravity Patcher: region bypass, pi-style agent harness patches and clean rollback for Google Antigravity IDE and CLI on Windows, macOS & Linux (No VPN, SmartDNS NRPT & length-safe binary patcher)"
@@ -34,7 +34,8 @@ rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Foundation", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
+socket2 = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winres = { version = "0.1", default-features = false }
@@ -55,5 +56,25 @@ overflow-checks = false
 rpath = false
 
 # Official CLI fixtures are ~100 MB; unoptimized scans take minutes per test.
+# The scans run inside these dependencies, so only they are optimized: the crate
+# itself compiles at opt-level 0, which is what every edit-and-test cycle rebuilds.
 [profile.test]
-opt-level = 2
+opt-level = 0
+
+[profile.test.package.regex]
+opt-level = 3
+
+[profile.test.package.regex-automata]
+opt-level = 3
+
+[profile.test.package.regex-syntax]
+opt-level = 3
+
+[profile.test.package.memchr]
+opt-level = 3
+
+[profile.test.package.sha2]
+opt-level = 3
+
+[profile.test.package.object]
+opt-level = 3

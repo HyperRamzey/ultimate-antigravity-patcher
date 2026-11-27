@@ -4,15 +4,18 @@ set -euo pipefail
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/.." && pwd)"
+# Release file names: ultimate-antigravity-patcher-<system>-<cpu>.
 case "$(uname -s):$(uname -m)" in
-  Darwin:arm64) release_name=ultimate-antigravity-patcher-macos-arm64 ;;
-  Darwin:x86_64) release_name=ultimate-antigravity-patcher-macos-x64 ;;
-  Linux:x86_64) release_name=ultimate-antigravity-patcher-linux-x64 ;;
-  Linux:aarch64) release_name=ultimate-antigravity-patcher-linux-arm64 ;;
-  *) release_name=ultimate-antigravity-patcher ;;
+  Darwin:arm64) release_names=(ultimate-antigravity-patcher-macos-arm64) ;;
+  Darwin:x86_64) release_names=(ultimate-antigravity-patcher-macos-x64) ;;
+  Linux:x86_64) release_names=(ultimate-antigravity-patcher-linux-x64) ;;
+  Linux:aarch64) release_names=(ultimate-antigravity-patcher-linux-arm64) ;;
+  *) release_names=(ultimate-antigravity-patcher) ;;
 esac
 # A downloaded engine beside this launcher takes precedence over old builds.
-if [[ -x "$script_dir/$release_name" ]]; then exec "$script_dir/$release_name" "$@"; fi
+for release_name in "${release_names[@]}"; do
+  if [[ -x "$script_dir/$release_name" ]]; then exec "$script_dir/$release_name" "$@"; fi
+done
 if [[ -f "$repo_root/Cargo.toml" ]]; then
   # Older instructions used sudo. Build as the invoking user so rustup can find
   # their toolchain and Cargo does not leave root-owned files in the checkout.
@@ -21,20 +24,22 @@ if [[ -f "$repo_root/Cargo.toml" ]]; then
       exec /usr/bin/sudo -H -u "#$SUDO_UID" -- /bin/bash "$script_dir/$(basename -- "${BASH_SOURCE[0]}")" "$@"
     fi
   else
-    cargo_bin="$(command -v cargo || true)"
-    if [[ -z "$cargo_bin" ]]; then
-      cargo_candidate="${CARGO_HOME:-${HOME:-}/.cargo}/bin/cargo"
-      if [[ -x "$cargo_candidate" ]]; then
-        cargo_bin="$cargo_candidate"
-        export PATH="$(cd -- "$(dirname -- "$cargo_bin")" && pwd):$PATH"
-      fi
+    # CARGO_HOME is authoritative: prefer its cargo over a system-wide rustup
+    # proxy that may have no default toolchain configured.
+    cargo_bin=""
+    cargo_candidate="${CARGO_HOME:-${HOME:-}/.cargo}/bin/cargo"
+    if [[ -x "$cargo_candidate" ]]; then
+      cargo_bin="$cargo_candidate"
+      export PATH="$(cd -- "$(dirname -- "$cargo_bin")" && pwd):$PATH"
+    else
+      cargo_bin="$(command -v cargo || true)"
     fi
     if [[ -n "$cargo_bin" ]]; then
       "$cargo_bin" build --release --locked --manifest-path "$repo_root/Cargo.toml"
     fi
   fi
 fi
-for engine in "$repo_root/target/release/ultimate-antigravity-patcher" "$script_dir/$release_name" "$repo_root/$release_name"; do
+for engine in "$repo_root/target/release/ultimate-antigravity-patcher" "${release_names[@]/#/$repo_root/}"; do
   if [[ -x "$engine" ]]; then exec "$engine" "$@"; fi
 done
 printf '%s\n' 'Rust engine not found. Download the standalone release for your platform:' >&2

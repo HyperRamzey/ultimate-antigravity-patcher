@@ -1,12 +1,16 @@
 use crate::net::client::{nodata_response, question_name, question_type};
 use crate::net::resolvers;
+use crate::net::routes::RoutePolicy;
 use std::fs;
 use std::io::Write;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex};
+// quiet_after and its test use it on every platform.
+#[cfg(any(windows, target_os = "linux", test))]
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 pub const LISTEN_IP: &str = "127.0.0.1";
@@ -19,6 +23,141 @@ pub const HEALTH_PORT: u16 = 15353;
 pub const HEALTH_NAME: &str = "antigravity-relay-health.invalid";
 // A miss can block a worker for the whole upstream budget; keep queries from queuing behind it.
 const WORKER_THREADS: usize = 32;
+// Workers are added only while every running one is busy and leave after a
+// quiet minute, so an idle relay keeps a couple of small threads.
+const MIN_WORKERS: usize = 2;
+const WORKER_IDLE_EXIT: Duration = Duration::from_secs(60);
+// Upstream lookups and DoH transfers run on their own threads; a worker only
+// parses packets and coordinates them.
+const WORKER_STACK: usize = 512 * 1024;
+
+type Job = (Vec<u8>, std::net::SocketAddr);
+type Handler = Box<dyn Fn(Job) + Send + Sync>;
+// Same bound as the former channel: a flood beyond it is dropped, not queued.
+const QUEUE_LIMIT: usize = 256;
+
+struct PoolState {
+    jobs: std::collections::VecDeque<Job>,
+    /// Workers waiting for a job, including ones that are still starting.
+    idle: usize,
+    total: usize,
+}
+
+/// Grows from MIN_WORKERS to WORKER_THREADS while queued jobs outnumber idle
+/// workers. Every worker has its own idle timer, so extra workers leave
+/// independently after a quiet `idle_exit`.
+struct WorkerPool {
+    state: Mutex<PoolState>,
+    ready: std::sync::Condvar,
+    handler: Handler,
+    idle_exit: Duration,
+}
+
+impl WorkerPool {
+    fn new(handler: Handler, idle_exit: Duration) -> Arc<Self> {
+        let pool = Arc::new(Self {
+            state: Mutex::new(PoolState {
+                jobs: std::collections::VecDeque::new(),
+                idle: 0,
+                total: 0,
+            }),
+            ready: std::sync::Condvar::new(),
+            handler,
+            idle_exit,
+        });
+        for _ in 0..MIN_WORKERS {
+            let reserved = {
+                let mut state = pool.lock();
+                Self::reserve(&mut state)
+            };
+            if reserved {
+                Self::spawn(&pool);
+            }
+        }
+        pool
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Counts a new worker as idle before it starts, so a burst of submits
+    /// does not spawn a thread per job while earlier ones are still starting.
+    fn reserve(state: &mut PoolState) -> bool {
+        if state.total >= WORKER_THREADS {
+            return false;
+        }
+        state.total += 1;
+        state.idle += 1;
+        true
+    }
+
+    fn spawn(pool: &Arc<Self>) {
+        let worker = Arc::clone(pool);
+        let spawned = thread::Builder::new()
+            .name("ag-dns-worker".into())
+            .stack_size(WORKER_STACK)
+            .spawn(move || worker.run());
+        if spawned.is_err() {
+            let mut state = pool.lock();
+            state.total -= 1;
+            state.idle -= 1;
+        }
+    }
+
+    /// Queues a job; false when the queue is full and the packet is dropped.
+    fn submit(pool: &Arc<Self>, job: Job) -> bool {
+        let grow = {
+            let mut state = pool.lock();
+            if state.jobs.len() >= QUEUE_LIMIT {
+                return false;
+            }
+            state.jobs.push_back(job);
+            state.jobs.len() > state.idle && Self::reserve(&mut state)
+        };
+        pool.ready.notify_one();
+        if grow {
+            Self::spawn(pool);
+        }
+        true
+    }
+
+    fn run(&self) {
+        let mut state = self.lock();
+        let mut idle_since = Instant::now();
+        loop {
+            if let Some(job) = state.jobs.pop_front() {
+                state.idle -= 1;
+                drop(state);
+                (self.handler)(job);
+                state = self.lock();
+                state.idle += 1;
+                idle_since = Instant::now();
+                continue;
+            }
+            let waited = idle_since.elapsed();
+            if waited >= self.idle_exit {
+                if state.total > MIN_WORKERS {
+                    state.total -= 1;
+                    state.idle -= 1;
+                    return;
+                }
+                idle_since = Instant::now();
+                continue;
+            }
+            state = self
+                .ready
+                .wait_timeout(state, self.idle_exit - waited)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    #[cfg(test)]
+    fn workers(&self) -> usize {
+        self.lock().total
+    }
+}
 
 static UPSTREAM_CACHE: std::sync::RwLock<Option<Vec<Ipv4Addr>>> = std::sync::RwLock::new(None);
 static IF_INDEX_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -63,10 +202,8 @@ fn refresh_windows_network(state: &mut NetworkRefresh) -> Result<(), String> {
         // prepared the routes before launching us; retry after it releases it.
         let _configuration = super::configuration_lock()?;
         super::routes::restore_recorded_routes(interface, gateway)?;
-        save_if_index(interface);
-        if let Ok(mut cache) = UPSTREAM_CACHE.write() {
-            *cache = None;
-        }
+        save_if_index(interface)?;
+        clear_upstream_cache();
         resolvers::invalidate_network_caches();
         Ok(())
     })
@@ -105,12 +242,12 @@ unsafe extern "system" fn route_changed(
 
 #[cfg(windows)]
 impl RouteNotifications {
-    fn new(sender: mpsc::SyncSender<()>) -> Option<Self> {
+    fn new(sender: mpsc::SyncSender<()>, family: u16) -> Option<Self> {
         let mut context = Box::new(sender);
         let mut handle = std::ptr::null_mut();
         let code = unsafe {
             NotifyRouteChange2(
-                2, // AF_INET
+                family,
                 route_changed,
                 (&mut *context as *mut mpsc::SyncSender<()>).cast(),
                 0,
@@ -142,13 +279,17 @@ impl Drop for RouteNotifications {
 }
 
 #[cfg(windows)]
-fn start_network_refresh() {
+fn start_network_refresh(policy: RoutePolicy) {
     // Route discovery and recovery can invoke OS utilities. Keep every one of
     // those operations off the DNS startup/readiness path, including boot.
     thread::spawn(move || {
         let (wake, notifications) = mpsc::sync_channel(1);
-        let _subscription = RouteNotifications::new(wake.clone());
+        let family = if policy == RoutePolicy::System { 0 } else { 2 }; // AF_UNSPEC / AF_INET
+        let subscription = RouteNotifications::new(wake.clone(), family);
         let _keep_channel_open = wake;
+        if policy == RoutePolicy::System {
+            return refresh_system_network(&notifications, subscription.is_some());
+        }
         let mut state = NetworkRefresh::default();
         let mut previous_error = None;
         loop {
@@ -171,6 +312,157 @@ fn start_network_refresh() {
             let _ = notifications.recv_timeout(delay);
         }
     });
+}
+
+/// Waits until no route change arrives for `QUIET`, at most `LIMIT` in all;
+/// false when the notification channel is gone.
+#[cfg(windows)]
+fn wait_for_quiet(notifications: &mpsc::Receiver<()>) -> bool {
+    const QUIET: Duration = Duration::from_millis(1500);
+    const LIMIT: Duration = Duration::from_secs(5);
+    quiet_after(LIMIT, || notifications.recv_timeout(QUIET))
+}
+
+#[cfg(any(windows, test))]
+fn quiet_after(
+    limit: Duration,
+    mut next: impl FnMut() -> Result<(), mpsc::RecvTimeoutError>,
+) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match next() {
+            Ok(()) if std::time::Instant::now() < deadline => continue,
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => return true,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn pin_retry_delay(consecutive_errors: u32) -> Duration {
+    match consecutive_errors {
+        0 => Duration::from_secs(10),
+        1 => Duration::from_secs(30),
+        2 => Duration::from_secs(60),
+        3 => Duration::from_secs(120),
+        _ => Duration::from_secs(300),
+    }
+}
+
+#[cfg(windows)]
+fn refresh_system_network(notifications: &mpsc::Receiver<()>, subscribed: bool) {
+    const POLL: Duration = Duration::from_secs(30);
+    let mut retry = true;
+    let mut pin_error: Option<String> = None;
+    let mut consecutive_pin_errors: u32 = 0;
+    let mut follow_error = None;
+    loop {
+        let delay = if retry {
+            pin_retry_delay(consecutive_pin_errors)
+        } else {
+            POLL
+        };
+        let changed = match notifications.recv_timeout(delay) {
+            Ok(()) => true,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+        };
+        if !changed && !retry && subscribed {
+            continue;
+        }
+        // VPN clients commonly update several routes in succession. Wait for
+        // the burst to end so the checks below run once, on the new network.
+        if changed {
+            if !wait_for_quiet(notifications) {
+                return;
+            }
+            consecutive_pin_errors = 0;
+            // Clear internal resolver caches only on an actual route change,
+            // never on repeated error retries when the network is unchanged.
+            resolvers::invalidate_network_caches();
+        }
+        retry = match super::rank::refresh_system_pins(|| notifications.try_recv().is_err()) {
+            Ok(ready) => {
+                pin_error = None;
+                consecutive_pin_errors = 0;
+                !ready
+            }
+            Err(error) => {
+                consecutive_pin_errors = consecutive_pin_errors.saturating_add(1);
+                if pin_error.as_deref() != Some(error.as_str()) {
+                    log_event(&format!("Обновление резервных адресов отложено: {error}"));
+                    pin_error = Some(error);
+                }
+                true
+            }
+        };
+        // A VPN that blocks local DNS appeared or went away: move the web
+        // versions of Gemini and AI Studio between the bypass and the VPN.
+        let error = match super::web_rules::follow_network() {
+            Ok(super::web_rules::Follow::Settled) => None,
+            Ok(super::web_rules::Follow::Retry) => {
+                retry = true;
+                None
+            }
+            Err(error) => {
+                retry = true;
+                Some(error)
+            }
+        };
+        if error != follow_error {
+            if let Some(error) = &error {
+                log_event(&format!(
+                    "Переключение правил после смены VPN отложено: {error}"
+                ));
+            }
+            follow_error = error;
+        }
+    }
+}
+
+static ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the dashboard shows about the background service.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ServiceStats {
+    pub started_ms: u64,
+    pub answered: u64,
+}
+
+fn stats_path() -> PathBuf {
+    log_dir().join("stats.json")
+}
+
+/// Records the start, then the answer count every five minutes when it
+/// changed: a status for the dashboard without a write per query.
+fn start_stats_writer() {
+    const PERIOD: Duration = Duration::from_secs(300);
+    let started_ms = super::route_health::now_ms();
+    let write = move |answered| {
+        let stats = ServiceStats {
+            started_ms,
+            answered,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&stats) {
+            let _ = crate::system::fs_utils::robust_write_file(&stats_path(), &bytes);
+        }
+    };
+    write(0);
+    thread::spawn(move || {
+        let mut written = 0;
+        loop {
+            thread::sleep(PERIOD);
+            let answered = ANSWERED.load(std::sync::atomic::Ordering::Relaxed);
+            if answered != written {
+                write(answered);
+                written = answered;
+            }
+        }
+    });
+}
+
+pub fn read_stats() -> Option<ServiceStats> {
+    serde_json::from_slice(&fs::read(stats_path()).ok()?).ok()
 }
 
 pub fn detach_console() {
@@ -221,28 +513,62 @@ pub fn iface_conf_path() -> PathBuf {
     log_dir().join("iface.conf")
 }
 
-fn mode_conf_path() -> PathBuf {
+pub(super) fn mode_conf_path() -> PathBuf {
     log_dir().join("mode.conf")
 }
 
-pub fn save_upstream_config(servers: &[String]) {
-    let dir = log_dir();
-    let _ = fs::create_dir_all(&dir);
-    let _ = fs::write(upstream_conf_path(), servers.join("\n"));
+pub fn save_upstream_config(servers: &[String]) -> Result<(), String> {
+    crate::system::fs_utils::robust_write_file(
+        &upstream_conf_path(),
+        servers.join("\n").as_bytes(),
+    )?;
+    clear_upstream_cache();
+    Ok(())
+}
+
+fn clear_upstream_cache() {
     if let Ok(mut lock) = UPSTREAM_CACHE.write() {
         *lock = None;
     }
 }
 
-pub fn clear_custom_mode() {
-    let _ = fs::remove_file(mode_conf_path());
+pub(super) fn clear_settings_cache() {
+    IF_INDEX_CACHE.store(0, std::sync::atomic::Ordering::SeqCst);
+    clear_upstream_cache();
+    super::resolver_pool::forget_shared();
 }
 
-pub fn save_if_index(idx: u32) {
-    let dir = log_dir();
-    let _ = fs::create_dir_all(&dir);
-    let _ = fs::write(iface_conf_path(), idx.to_string());
+#[cfg(windows)]
+const SYSTEM_ROUTE_MARKER: &[u8] = b"windows-system-route-v1\n";
+
+pub(super) fn load_route_policy() -> Result<RoutePolicy, String> {
+    #[cfg(windows)]
+    match fs::read(mode_conf_path()) {
+        Ok(marker) if marker == SYSTEM_ROUTE_MARKER => return Ok(RoutePolicy::System),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Режим маршрутизации: {error}")),
+    }
+    Ok(RoutePolicy::Physical)
+}
+
+pub(super) fn save_route_policy(policy: RoutePolicy) -> Result<(), String> {
+    #[cfg(windows)]
+    if policy == RoutePolicy::System {
+        return crate::system::fs_utils::robust_write_file(&mode_conf_path(), SYSTEM_ROUTE_MARKER);
+    }
+    let _ = policy;
+    match fs::remove_file(mode_conf_path()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Не удалось сбросить mode.conf: {error}")),
+    }
+}
+
+pub fn save_if_index(idx: u32) -> Result<(), String> {
+    crate::system::fs_utils::robust_write_file(&iface_conf_path(), idx.to_string().as_bytes())?;
     IF_INDEX_CACHE.store(idx, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }
 
 pub fn load_if_index() -> u32 {
@@ -345,9 +671,14 @@ pub fn log_fatal(msg: &str) {
 }
 
 pub fn run() -> Result<(), String> {
-    let _ = load_if_index();
+    // The watchdog trigger fired while setup is replacing this service.
     #[cfg(windows)]
-    start_network_refresh();
+    if crate::system::service::maintenance_active() {
+        return Ok(());
+    }
+    let policy = load_route_policy()?;
+    #[cfg(windows)]
+    start_network_refresh(policy);
     let addr = format!("{}:{}", LISTEN_IP, LISTEN_PORT);
     let socket =
         UdpSocket::bind(&addr).map_err(|e| format!("Не удалось занять {}: {}", addr, e))?;
@@ -371,32 +702,21 @@ pub fn run() -> Result<(), String> {
     });
     let sock_arc = Arc::new(socket);
 
-    let (tx, rx) = mpsc::sync_channel::<(Vec<u8>, std::net::SocketAddr)>(256);
-    let rx = Arc::new(Mutex::new(rx));
-    for _ in 0..WORKER_THREADS {
-        let rx_c = Arc::clone(&rx);
-        let sock_c = Arc::clone(&sock_arc);
-        thread::spawn(move || loop {
-            let job = {
-                let guard = match rx_c.lock() {
-                    Ok(g) => g,
-                    Err(_) => break,
-                };
-                guard.recv()
-            };
-            match job {
-                Ok((query, client_addr)) => {
-                    if let Some(resp) = relay(&query) {
-                        let _ = sock_c.send_to(&resp, client_addr);
-                    } else {
-                        let name = question_name(&query).unwrap_or_else(|| "?".into());
-                        log_fatal(&format!("no answer for {} from {:?}", name, client_addr));
-                    }
+    let reply_socket = Arc::clone(&sock_arc);
+    start_stats_writer();
+    let pool = WorkerPool::new(
+        Box::new(move |(query, client_addr): Job| {
+            if let Some(resp) = relay(&query, policy) {
+                if reply_socket.send_to(&resp, client_addr).is_ok() {
+                    ANSWERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                Err(_) => break,
+            } else {
+                let name = question_name(&query).unwrap_or_else(|| "?".into());
+                log_fatal(&format!("no answer for {} from {:?}", name, client_addr));
             }
-        });
-    }
+        }),
+        WORKER_IDLE_EXIT,
+    );
 
     let mut buf = [0u8; 1500];
     let mut backoff_ms = 100;
@@ -406,7 +726,7 @@ pub fn run() -> Result<(), String> {
                 backoff_ms = 100;
                 if n >= 12 {
                     let query = buf[..n].to_vec();
-                    let _ = tx.try_send((query, client_addr));
+                    WorkerPool::submit(&pool, (query, client_addr));
                 }
             }
             Err(e) => {
@@ -418,13 +738,65 @@ pub fn run() -> Result<(), String> {
     }
 }
 
+/// How often the relay re-reads `hosts` and the rank file for verified pins.
+const PIN_REFRESH: Duration = Duration::from_secs(5);
+
+type Pins = Arc<Vec<(String, Ipv4Addr)>>;
+
+static PIN_CACHE: Mutex<Option<(Instant, Pins)>> = Mutex::new(None);
+
+/// Verified addresses for Agent hosts: the current `hosts` pin (it may have
+/// been replaced after a failed health check), else the rank leader.
+/// A raw DoH answer is never verified: providers can return dead proxies
+/// (e.g. 185.4.64.180 in #59, #62–#64), and when `hosts` is write-protected
+/// (#56) the relay answer is the only one clients see.
+fn verified_pins() -> Pins {
+    let mut cache = PIN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((loaded, pins)) = cache.as_ref() {
+        if loaded.elapsed() < PIN_REFRESH {
+            return pins.clone();
+        }
+    }
+    let pins = Arc::new(merge_pins(
+        super::hosts::owned_entries().unwrap_or_default(),
+        super::rank::leader_addresses(),
+    ));
+    *cache = Some((Instant::now(), pins.clone()));
+    pins
+}
+
+fn merge_pins(
+    owned: Vec<(String, Ipv4Addr)>,
+    ranked: Vec<(String, Ipv4Addr)>,
+) -> Vec<(String, Ipv4Addr)> {
+    let mut pins: Vec<(String, Ipv4Addr)> = Vec::new();
+    for (host, ip) in owned.into_iter().chain(ranked) {
+        let host = super::route_health::host_name(&host);
+        if super::provider::NRPT_AGENT.contains(&host.as_str())
+            && !pins.iter().any(|(known, _)| *known == host)
+        {
+            pins.push((host, ip));
+        }
+    }
+    pins
+}
+
+fn pinned_answer(query: &[u8], pins: &[(String, Ipv4Addr)]) -> Option<Vec<u8>> {
+    if question_type(query) != Some(1) {
+        return None;
+    }
+    let name = super::route_health::host_name(&question_name(query)?);
+    let (_, ip) = pins.iter().find(|(host, _)| *host == name)?;
+    crate::net::client::address_response(query, &[*ip])
+}
+
 fn answered_locally(qtype: Option<u16>) -> bool {
     // AAAA: pinned proxies are IPv4. SVCB/HTTPS (64/65): macOS asks for them on
     // every lookup, and waiting on upstream for them delays each connection.
     matches!(qtype, Some(28 | 64 | 65))
 }
 
-fn relay(query: &[u8]) -> Option<Vec<u8>> {
+fn relay(query: &[u8], policy: RoutePolicy) -> Option<Vec<u8>> {
     #[cfg(target_os = "linux")]
     if !super::linux_dns::is_target(&question_name(query)?) {
         return Some(
@@ -435,8 +807,20 @@ fn relay(query: &[u8]) -> Option<Vec<u8>> {
     if answered_locally(question_type(query)) {
         return Some(nodata_response(query));
     }
+    if let Some(reply) = pinned_answer(query, &verified_pins()) {
+        log_line(&format!(
+            "{:<12} {}",
+            "pinned",
+            question_name(query).unwrap_or_default()
+        ));
+        return Some(reply);
+    }
 
-    let if_index = load_if_index();
+    let if_index = match policy {
+        RoutePolicy::Physical => load_if_index(),
+        #[cfg(windows)]
+        RoutePolicy::System => 0,
+    };
     match resolvers::resolve_best(query, if_index) {
         Some(hit) => {
             log_line(&format!(
@@ -473,7 +857,7 @@ fn start_tcp_listener(addr: &str) -> Result<(), String> {
             if query.len() < 12 || stream.read_exact(&mut query).is_err() {
                 continue;
             }
-            if let Some(reply) = relay(&query) {
+            if let Some(reply) = relay(&query, RoutePolicy::Physical) {
                 if let Ok(length) = u16::try_from(reply.len()) {
                     let _ = stream
                         .write_all(&length.to_be_bytes())
@@ -508,32 +892,34 @@ pub fn log_event(msg: &str) {
     }
 }
 
+#[cfg(windows)]
 pub fn local_dns_available() -> Result<bool, String> {
-    let receiver =
-        UdpSocket::bind("127.0.0.254:53").map_err(|e| format!("Проверка локального DNS: {e}"))?;
-    receiver
-        .set_read_timeout(Some(Duration::from_millis(250)))
-        .map_err(|e| e.to_string())?;
-    let sender = UdpSocket::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-    let packet = crate::net::client::build_query(HEALTH_NAME, 0xA657);
-    sender
-        .send_to(&packet, receiver.local_addr().map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let mut bytes = [0u8; 512];
-    match receiver.recv_from(&mut bytes) {
-        Ok((n, peer)) => {
-            Ok(peer == sender.local_addr().map_err(|e| e.to_string())? && bytes[..n] == packet)
-        }
-        Err(e)
+    match probe_local_dns() {
+        Ok(passed) => Ok(passed),
+        Err(error)
             if matches!(
-                e.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied
+                    | std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::WouldBlock
             ) =>
         {
             Ok(false)
         }
-        Err(e) => Err(e.to_string()),
+        Err(error) => Err(format!("Проверка локального DNS: {error}")),
     }
+}
+
+#[cfg(windows)]
+fn probe_local_dns() -> std::io::Result<bool> {
+    let receiver = UdpSocket::bind("127.0.0.254:53")?;
+    receiver.set_read_timeout(Some(Duration::from_millis(250)))?;
+    let sender = UdpSocket::bind("127.0.0.1:0")?;
+    let packet = crate::net::client::build_query(HEALTH_NAME, 0xA657);
+    sender.send_to(&packet, receiver.local_addr()?)?;
+    let mut bytes = [0u8; 512];
+    let (n, peer) = receiver.recv_from(&mut bytes)?;
+    Ok(peer == sender.local_addr()? && bytes[..n] == packet)
 }
 
 #[cfg(test)]
@@ -598,6 +984,71 @@ mod tests {
             choose_state_dir(&absent, &dir.path().join("no-legacy")),
             absent
         );
+    }
+
+    #[test]
+    fn agent_hosts_get_verified_pins_and_other_queries_fall_through() {
+        use crate::net::client::{address_response, answer_addrs, build_query};
+        let hosts_pin = Ipv4Addr::new(45, 131, 64, 204);
+        let replaced_leader = Ipv4Addr::new(5, 175, 161, 40);
+        let daily_leader = Ipv4Addr::new(31, 31, 207, 68);
+        let pins = merge_pins(
+            vec![
+                ("CLOUDCODE-PA.GOOGLEAPIS.COM".into(), hosts_pin),
+                ("unrelated.test".into(), Ipv4Addr::new(192, 0, 2, 1)),
+            ],
+            vec![
+                ("cloudcode-pa.googleapis.com".into(), replaced_leader),
+                ("daily-cloudcode-pa.googleapis.com".into(), daily_leader),
+            ],
+        );
+        // The hosts pin wins over a stale rank leader; non-Agent hosts are ignored.
+        assert_eq!(
+            pins,
+            vec![
+                ("cloudcode-pa.googleapis.com".to_string(), hosts_pin),
+                (
+                    "daily-cloudcode-pa.googleapis.com".to_string(),
+                    daily_leader
+                ),
+            ]
+        );
+
+        let query = build_query("cloudcode-pa.googleapis.com.", 0x1234);
+        let reply = pinned_answer(&query, &pins).unwrap();
+        assert_eq!(answer_addrs(&reply), vec![std::net::IpAddr::V4(hosts_pin)]);
+        assert_eq!(reply[..2], [0x12, 0x34]);
+        assert_eq!(reply, address_response(&query, &[hosts_pin]).unwrap());
+
+        // Unranked Agent host (skipped primary), other names and AAAA use the normal path.
+        assert!(pinned_answer(&build_query("aicode.googleapis.com", 1), &pins).is_none());
+        assert!(pinned_answer(&build_query("unrelated.test", 1), &pins).is_none());
+        let mut aaaa = build_query("cloudcode-pa.googleapis.com", 1);
+        let qtype = aaaa.len() - 4;
+        aaaa[qtype..qtype + 2].copy_from_slice(&28u16.to_be_bytes());
+        assert!(pinned_answer(&aaaa, &pins).is_none());
+    }
+
+    #[test]
+    fn route_bursts_are_waited_out_but_not_forever() {
+        // Three events, then silence: one refresh after the burst.
+        let mut events = vec![Ok(()), Ok(()), Ok(()), Err(mpsc::RecvTimeoutError::Timeout)];
+        events.reverse();
+        assert!(quiet_after(Duration::from_secs(5), || events
+            .pop()
+            .unwrap()));
+        assert!(events.is_empty());
+        // A VPN that never stops changing routes: give up waiting at the limit.
+        let mut calls = 0;
+        assert!(quiet_after(Duration::ZERO, || {
+            calls += 1;
+            Ok(())
+        }));
+        assert_eq!(calls, 1);
+        // The service is shutting down.
+        assert!(!quiet_after(Duration::from_secs(5), || Err(
+            mpsc::RecvTimeoutError::Disconnected
+        )));
     }
 
     #[cfg(windows)]
@@ -680,13 +1131,87 @@ mod tests {
     }
 
     #[test]
+    fn worker_pool_answers_relay_jobs_and_stays_bounded() {
+        let relay_socket = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let reply_socket = Arc::clone(&relay_socket);
+        let pool = WorkerPool::new(
+            Box::new(move |(query, client_addr): Job| {
+                if let Some(resp) = relay(&query, RoutePolicy::Physical) {
+                    let _ = reply_socket.send_to(&resp, client_addr);
+                }
+            }),
+            WORKER_IDLE_EXIT,
+        );
+        assert_eq!(pool.workers(), MIN_WORKERS);
+        // AAAA questions are answered locally, without upstream traffic.
+        let jobs = 40u16;
+        for id in 0..jobs {
+            let mut query =
+                crate::net::client::build_query("daily-cloudcode-pa.googleapis.com", id);
+            let at = query.len() - 4;
+            query[at..at + 2].copy_from_slice(&28u16.to_be_bytes());
+            assert!(WorkerPool::submit(
+                &pool,
+                (query, client.local_addr().unwrap())
+            ));
+        }
+        let mut answered = std::collections::HashSet::new();
+        let mut bytes = [0u8; 512];
+        while answered.len() < usize::from(jobs) {
+            let (n, _) = client.recv_from(&mut bytes).unwrap();
+            answered.insert(u16::from_be_bytes([bytes[0], bytes[1]]));
+            assert!(n >= 12);
+        }
+        assert!((MIN_WORKERS..=WORKER_THREADS).contains(&pool.workers()));
+    }
+
+    #[test]
+    fn worker_pool_grows_for_a_burst_and_extra_workers_retire_independently() {
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let finished = Arc::clone(&done);
+        let pool = WorkerPool::new(
+            Box::new(move |_: Job| {
+                std::thread::sleep(Duration::from_millis(20));
+                finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+            Duration::from_millis(200),
+        );
+        let client: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let burst = || {
+            let started = Instant::now();
+            let before = done.load(std::sync::atomic::Ordering::SeqCst);
+            for _ in 0..32 {
+                assert!(WorkerPool::submit(&pool, (vec![0; 12], client)));
+            }
+            while done.load(std::sync::atomic::Ordering::SeqCst) < before + 32 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            started.elapsed()
+        };
+        // 32 jobs of 20 ms take 320 ms on two workers; the pool must grow.
+        let first = burst();
+        assert!(first < Duration::from_millis(200), "{first:?}");
+        assert!(pool.workers() > MIN_WORKERS);
+        // Each extra worker has its own idle timer: all of them leave after
+        // one quiet period, not one per period.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(pool.workers(), MIN_WORKERS);
+        let second = burst();
+        assert!(second < Duration::from_millis(200), "{second:?}");
+    }
+
+    #[test]
     fn address_family_and_service_binding_questions_skip_upstream() {
         for qtype in [28u16, 64, 65] {
             let mut query = crate::net::client::build_query("daily-cloudcode-pa.googleapis.com", 7);
             let at = query.len() - 4;
             query[at..at + 2].copy_from_slice(&qtype.to_be_bytes());
             assert_eq!(question_type(&query), Some(qtype));
-            let reply = relay(&query).unwrap();
+            let reply = relay(&query, RoutePolicy::Physical).unwrap();
             assert!(crate::net::client::is_successful_response(&reply));
             assert!(crate::net::client::answer_addrs(&reply).is_empty());
         }

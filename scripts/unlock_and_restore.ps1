@@ -8,7 +8,7 @@ $candidates = @(
     (Join-Path $repoRoot 'target\release\ultimate-antigravity-patcher.exe'),
     (Join-Path $repoRoot 'ultimate-antigravity-patcher.exe')
 )
-if (-not (Test-Path -LiteralPath $candidates[0] -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $repoRoot 'Cargo.toml')) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+if (-not (Test-Path -LiteralPath $candidates[0] -PathType Leaf) -and -not (Test-Path -LiteralPath $candidates[1] -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $repoRoot 'Cargo.toml')) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
     & cargo build --release --locked --manifest-path (Join-Path $repoRoot 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

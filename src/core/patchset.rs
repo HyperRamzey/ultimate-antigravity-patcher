@@ -211,10 +211,10 @@ pub(crate) fn rebuild(
     }
     let mut data = stock;
     if selection.region {
-        data = patcher::plan_region(&data, target.kind)?.data;
+        data = patcher::plan_region(&data, target.kind)?.data.into_owned();
     }
     if harness::is_supported_target(target.kind) && !selection.pi.is_empty() {
-        data = harness::plan_selected(&data, &selection.pi)?.data;
+        data = harness::plan_selected(&data, &selection.pi)?.data.into_owned();
     }
     if data.len() != current.len() {
         return Err("изменён размер файла; запись отменена".into());
@@ -390,7 +390,7 @@ mod tests {
             let mut data = stock.clone();
             let plan = patcher::plan_region(&data, TargetKind::LanguageServer).unwrap();
             assert_eq!(plan.existing, 0);
-            data = plan.data;
+            data = plan.data.into_owned();
             data
         };
         assert_eq!(after, expected, "снятые директивы вернулись не к эталону");

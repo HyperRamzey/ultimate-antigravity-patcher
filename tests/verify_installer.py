@@ -29,7 +29,7 @@ fi
 export PATH="$tools:$PATH"
 exec bash "$installer"
 '''
-        result=subprocess.run([bash,'-c',invocation,'installer-test',tools.as_posix(),(root/'scripts/install.sh').as_posix()],env=env,capture_output=True,text=True,timeout=15)
+        result=subprocess.run([bash,'-c',invocation,'installer-test',tools.as_posix(),(root/'scripts/install.sh').as_posix()],env=env,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=15)
         assert result.returncode==0,(result.stdout,result.stderr)
         assert log.read_text().strip()=='https://github.com/HyperRamzey/ultimate-antigravity-patcher/releases/latest/download/'+asset
         assert (prefix/'ultimate-antigravity-patcher').is_file() and (prefix/'ag-bypass').exists()

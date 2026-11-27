@@ -6,6 +6,8 @@ mod guarded_io;
 pub mod journal;
 pub mod legacy;
 pub mod lock;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_app;
 #[cfg(any(target_os = "macos", test))]
 pub mod macos_shutdown;
 #[cfg(windows)]
@@ -15,6 +17,8 @@ pub mod process;
 pub mod service;
 #[cfg(any(windows, unix, test))]
 pub mod user_context;
+#[cfg(windows)]
+pub mod windows_connect_launch;
 
 pub use lock::check_single_instance;
 pub use privilege::ensure_admin;

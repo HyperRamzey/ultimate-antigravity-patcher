@@ -12,6 +12,7 @@ for tool in cargo rustup python3; do
 done
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 cargo test --locked --bin ultimate-antigravity-patcher --test socket_tests
+cargo test --locked --bin ultimate-antigravity-patcher --test cli
 python3 tests/verify_macos_bundle.py
 python3 tests/verify_wrappers.py
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
