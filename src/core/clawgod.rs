@@ -13,9 +13,11 @@
 //! Pi-режим (`harness::plan_with_patches`); отличие только в наборе участков и
 //! фиксированных текстах замены.
 
-use crate::core::detector::TargetKind;
+use crate::core::detector::{FoundTarget, TargetKind};
 use crate::core::harness::{self, PatchStat, PromptPatch};
-use crate::core::patcher::Plan;
+use crate::core::patcher::{
+    PatchOutcome, Plan, ensure_file_closed, ensure_not_symlink, operation_guard, prepare_for_write,
+};
 use std::collections::BTreeSet;
 
 pub const PROFILE: &str = "harness-clawgod-v1";
@@ -116,6 +118,45 @@ pub fn plan_selected<'a>(data: &'a [u8], selected: &BTreeSet<&str>) -> Result<Pl
 
 pub fn is_supported_target(kind: TargetKind) -> bool {
     matches!(kind, TargetKind::LanguageServer | TargetKind::AgyCli)
+}
+
+/// Names of the clawgod items already present in `data`, in registry order.
+pub fn patched_names(data: &[u8]) -> BTreeSet<&'static str> {
+    inventory(data)
+        .into_iter()
+        .filter(|stat| stat.patched > 0)
+        .map(|stat| stat.name)
+        .collect()
+}
+
+/// Re-apply the named clawgod items after a Pi-mode rollback restored the
+/// whole file and retired the shared journal. Without this, turning Pi off
+/// would silently drop an independently selected clawgod item.
+pub fn reapply(
+    target: &FoundTarget,
+    names: &BTreeSet<&'static str>,
+) -> Result<PatchOutcome, String> {
+    if !is_supported_target(target.kind) || names.is_empty() {
+        return Ok(PatchOutcome::NotApplicable);
+    }
+    let _guard = operation_guard();
+    crate::system::fs_utils::recover_pending(&target.path)?;
+    ensure_not_symlink(&target.path)?;
+    let before = std::fs::read(&target.path).map_err(|e| e.to_string())?;
+    let plan = plan_selected(&before, names)?;
+    if plan.changes == 0 {
+        return Ok(PatchOutcome::AlreadyPatched);
+    }
+    ensure_file_closed(&target.path)?;
+    let Plan {
+        data,
+        changes,
+        profile,
+        ..
+    } = plan;
+    let after = prepare_for_write(&target.path, data.into_owned(), target.kind)?;
+    crate::system::journal::apply(&target.path, Some(&before), &after, &profile)?;
+    Ok(PatchOutcome::Changed(changes))
 }
 
 /// Состояние clawgod-режима по байтам файла; используется проверками.

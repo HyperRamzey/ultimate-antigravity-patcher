@@ -1,3 +1,4 @@
+use crate::core::clawgod;
 use crate::core::detector::{
     FoundTarget, find_installation_targets, find_installations, find_targets_in_path,
     recover_installations, recover_targets_in_path,
@@ -1034,11 +1035,29 @@ fn pi_mode_apply(enable: bool) -> bool {
         let result = if enable {
             harness::apply_target(target)
         } else {
-            harness::restore_target(target)
+            restore_pi_mode(target)
         };
         ok &= print_harness_result(target, result, enable);
     }
     ok
+}
+
+/// Pi-mode rollback restores the whole file and retires the shared journal, so
+/// independently selected clawgod items are planned again from the restored
+/// bytes. Turning Pi off must not silently drop them.
+fn restore_pi_mode(target: &FoundTarget) -> Result<PatchOutcome, String> {
+    let names = if clawgod::is_supported_target(target.kind) {
+        std::fs::read(&target.path)
+            .map(|data| clawgod::patched_names(&data))
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let outcome = harness::restore_target(target)?;
+    if !names.is_empty() {
+        clawgod::reapply(target, &names)?;
+    }
+    Ok(outcome)
 }
 
 fn print_harness_result(
@@ -2006,6 +2025,46 @@ mod tests {
         assert!(
             !all.clawgod.contains("captcha"),
             "пункт, отсутствующий в этой версии, отмечен"
+        );
+    }
+
+    /// Отключение Pi-режима возвращает исходные директивы, но не снимает
+    /// независимо выбранные пункты clawgod: они применяются снова из эталона.
+    #[test]
+    fn turning_pi_off_keeps_selected_clawgod_items() {
+        use crate::core::harness::fixture::{build_elf, harness_text};
+        let dir = tempfile::tempdir().unwrap();
+        let mut rodata = harness_text(None);
+        rodata.extend_from_slice(&crate::core::clawgod::fixture::prompt_text(None));
+        let stock = build_elf(b"code", &rodata);
+        let path = dir.path().join("language_server");
+        std::fs::write(&path, &stock).unwrap();
+        let target = FoundTarget {
+            path: path.clone(),
+            kind: crate::core::detector::TargetKind::LanguageServer,
+            name: "language_server".into(),
+        };
+        let mut selection = patchset::Selection::default();
+        selection.pi = harness::declared_patches()
+            .iter()
+            .map(|patch| patch.name)
+            .collect();
+        let clawgod_names: std::collections::BTreeSet<&'static str> =
+            ["access_control", "captcha"].into_iter().collect();
+        selection.clawgod = clawgod_names.clone();
+        patchset::apply_target(&target, &selection).unwrap();
+        let patched = std::fs::read(&path).unwrap();
+        assert_eq!(harness::state_for_data(&patched), HarnessState::On);
+        assert_eq!(crate::core::clawgod::patched_names(&patched), clawgod_names);
+
+        restore_pi_mode(&target).unwrap();
+        let restored = std::fs::read(&path).unwrap();
+        assert_eq!(restored.len(), stock.len(), "размер файла изменён");
+        assert_eq!(harness::state_for_data(&restored), HarnessState::Off);
+        assert_eq!(
+            crate::core::clawgod::patched_names(&restored),
+            clawgod_names,
+            "отключение Pi-режима сняло независимые пункты clawgod"
         );
     }
 }
