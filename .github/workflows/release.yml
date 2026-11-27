@@ -126,9 +126,34 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  upstream-artifacts:
+    name: Pinned App, IDE and CLI artifacts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      UPSTREAM: .ci/upstream
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Upstream cache
+        id: upstream
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.UPSTREAM }}
+          key: upstream-artifacts-v1-${{ hashFiles('tests/upstream-versions.json') }}
+
+      - name: Verify pinned artifacts
+        run: python tests/verify_upstream_artifacts.py --fixture-dir "$UPSTREAM"
+
   package:
     name: Package release candidate
-    needs: build
+    needs: [build, upstream-artifacts]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

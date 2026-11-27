@@ -487,10 +487,11 @@ fn plan_x64_cli<'a>(
                     .checked_add(CLI_GATE2_X64_FIX.len())
                     .ok_or("Длина патча переполнена")?;
                 output
-                    .to_mut()
-                    .get_mut(at..end)
-                    .ok_or("Патч выходит за пределы секции")?
-                    .copy_from_slice(CLI_GATE2_X64_FIX);
+                    .get(at..end)
+                    .ok_or("Патч выходит за пределы секции")?;
+                if mode == Mode::Apply {
+                    output.to_mut()[at..end].copy_from_slice(CLI_GATE2_X64_FIX);
+                }
             }
             changes += gate2_stock.len();
             existing += gate2_patched.len();
@@ -887,7 +888,9 @@ fn known_profile(name: &str) -> Option<&'static str> {
         "agy-x64-long-v1" => Some("agy-x64-long-v1"),
         "agy-x64-long-v2" => Some("agy-x64-long-v2"),
         "agy-x64-cli-hub-v3" => Some("agy-x64-cli-hub-v3"),
+        "agy-x64-cli-hub-v4" => Some("agy-x64-cli-hub-v4"),
         "agy-x64-backend-v4" => Some("agy-x64-backend-v4"),
+        "agy-x64-elig-v4" => Some("agy-x64-elig-v4"),
         "ide-reset-tier-v1" => Some("ide-reset-tier-v1"),
         "asar-ide-reset-tier-v1" => Some("asar-ide-reset-tier-v1"),
         _ => None,
@@ -1588,6 +1591,12 @@ mod tests {
             state_for_data(&p.data, TargetKind::AgyCli),
             BinaryState::Patched
         );
+        // A read-only count reports the same plan without cloning the file or
+        // half-applying the gate2 bytes.
+        let counted = plan_binary_mode(&stock, TargetKind::AgyCli, false, Mode::Count).unwrap();
+        assert_eq!((counted.changes, counted.existing), (2, 0));
+        assert!(matches!(counted.data, Cow::Borrowed(_)));
+        assert_eq!(counted.data, stock);
     }
 
     #[test]

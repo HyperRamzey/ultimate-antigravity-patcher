@@ -28,7 +28,7 @@ pub fn print_dashboard() {
     let running = crate::system::service::running_state();
     let hosts_count = crate::net::hosts::owned_entries()
         .ok()
-        .map(|entries| entries.len());
+        .map(|entries| required_agent_pins(entries.iter().map(|(host, _)| host.as_str())));
     let status = get_quick_status();
     let cli = if status.cli_status.is_none() && !status.cli_launchers.is_empty() {
         (Tone::Warn, "Нужна проверка")
@@ -110,6 +110,19 @@ fn service_status(
 
 fn row(label: &str, (tone, text): Status) -> String {
     format!("{label:<17} {}", style::status(tone, text))
+}
+
+/// How many mandatory Agent names are pinned. The optional bare
+/// `cloudcode-pa` alias must not stand in for a missing required host.
+fn required_agent_pins<'a>(hosts: impl Iterator<Item = &'a str>) -> usize {
+    hosts
+        .filter(|host| {
+            crate::net::provider::NRPT_AGENT.iter().any(|name| {
+                !crate::net::provider::NRPT_AGENT_OPTIONAL.contains(name)
+                    && name.eq_ignore_ascii_case(host)
+            })
+        })
+        .count()
 }
 
 fn network_status(
@@ -270,6 +283,28 @@ mod tests {
         assert_eq!(
             network_status(1, None, Some(0)).1,
             "Не удалось проверить фоновую службу"
+        );
+    }
+
+    #[test]
+    fn the_optional_alias_does_not_complete_the_mandatory_pins() {
+        let names: Vec<_> = crate::net::provider::NRPT_AGENT.to_vec();
+        let optional = crate::net::provider::NRPT_AGENT_OPTIONAL[0];
+        let one_mandatory_missing = names.iter().copied().filter(|name| *name != names[2]);
+        assert_eq!(required_agent_pins(one_mandatory_missing), names.len() - 2);
+        assert_eq!(
+            network_status(
+                4,
+                Some(true),
+                Some(required_agent_pins(std::iter::once(optional).chain(
+                    names.iter().copied().filter(|name| *name != names[2])
+                )))
+            ),
+            (Tone::Warn, "Включён не полностью")
+        );
+        assert_eq!(
+            required_agent_pins(names.iter().copied()),
+            crate::net::provider::required_agent_len()
         );
     }
 }

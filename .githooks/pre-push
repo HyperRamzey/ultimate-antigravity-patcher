@@ -33,8 +33,8 @@ for sha in $(printf '%s\n' "${shas[@]}" | sort -u); do
     echo "pre-push: checking $(git -C "$tree" log -1 --format='%h %s')"
     (
         cd "$tree"
-        cargo check --locked --quiet --bin antigravity-bypass-russia
-        cargo test --locked --quiet --bin antigravity-bypass-russia --test cli
+        cargo check --locked --quiet --bin ultimate-antigravity-patcher
+        cargo test --locked --quiet --bin ultimate-antigravity-patcher --test cli
     )
 done
 
