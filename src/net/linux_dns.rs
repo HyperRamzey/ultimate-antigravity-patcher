@@ -151,21 +151,36 @@ pub fn prepare(if_index: u32) -> Result<(), String> {
     };
     match validate_current(&plan) {
         Ok(()) => Ok(()),
-        Err(conflict) if stale_plan_blocks_setup(applied(&plan)) => Err(conflict),
-        // Our override is not in place, so the saved baseline is stale:
-        // NetworkManager or a DHCP renewal rewrote the resolver settings after
-        // the plan was recorded. Refusing here made the bypass impossible to
-        // enable until the file happened to return to its old bytes. Adopt the
-        // current settings instead; the journal backs them up, so rollback
-        // still restores what the user actually had.
+        Err(conflict) if override_active(&plan) => Err(conflict),
+        // Our override is gone, so the saved baseline is stale: NetworkManager
+        // or a DHCP renewal rewrote the resolver settings after the plan was
+        // recorded. Refusing here made the bypass impossible to enable until
+        // the file happened to return to its old bytes. Adopt the current
+        // settings instead; the journal backs them up, so rollback still
+        // restores what the user actually had.
         Err(_) => prepare_fresh(if_index),
     }
 }
 
-/// A stored plan is authoritative only while its own override is in effect.
-/// Otherwise a difference belongs to another program and becomes the baseline.
-fn stale_plan_blocks_setup(applied: Result<bool, String>) -> bool {
-    matches!(applied, Ok(true))
+/// True while the recorded override block is still present in the file. An
+/// external edit that keeps our `nameserver` line in place is a conflict, not
+/// a stale plan: dropping the baseline would also drop the user's edit from
+/// the rollback record. Only a file that no longer contains the block at all
+/// (a rewritten resolv.conf) is treated as stale.
+fn override_active(plan: &Plan) -> bool {
+    match &plan.backend {
+        Backend::File { applied, .. } => fs::read("/etc/resolv.conf")
+            .map(|current| override_present(&current, applied))
+            .unwrap_or(false),
+        Backend::Resolved { .. } => matches!(applied(plan), Ok(true)),
+    }
+}
+
+fn override_present(current: &[u8], applied: &[u8]) -> bool {
+    !applied.is_empty()
+        && current
+            .windows(applied.len())
+            .any(|window| window == applied)
 }
 
 /// True when the recorded plan is the one currently in effect.
@@ -334,10 +349,12 @@ pub fn remove() -> Result<(), String> {
     let Some(plan) = read_plan()? else {
         return Ok(());
     };
-    // A stale plan whose override is no longer in effect has nothing to
-    // restore: dropping it is the rollback. Keeping the error here would leave
-    // the service enabled with no way to finish the removal.
-    if validate_current(&plan).is_err() && !matches!(applied(&plan), Ok(true)) {
+    // A stale plan whose override is no longer present has nothing to restore:
+    // dropping it is the rollback. Keeping the error here would leave the
+    // service enabled with no way to finish the removal. An external edit that
+    // left our override in place still goes through `validate_current` below
+    // and refuses, so the user's change is never overwritten.
+    if validate_current(&plan).is_err() && !override_active(&plan) {
         return fs::remove_file(state_path()).map_err(|e| e.to_string());
     }
     validate_current(&plan)?;
@@ -430,18 +447,29 @@ fn forward(query: &[u8], server: SocketAddr) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     #[test]
-    fn a_stale_plan_blocks_setup_only_while_our_override_is_active() {
-        // Our DNS override is in place and someone else changed the file: a
-        // real conflict, keep the recorded baseline and refuse.
-        assert!(stale_plan_blocks_setup(Ok(true)));
+    fn an_external_edit_keeps_the_plan_while_our_override_is_present() {
+        let applied = b"# ULTIMATE ANTIGRAVITY PATCHER\nnameserver 127.0.0.55\nsearch corp.test\n";
+        // Our DNS override is in place and someone else appended to the file:
+        // a real conflict, keep the recorded baseline and refuse.
+        let mut appended = applied.to_vec();
+        appended.extend_from_slice(b"# changed by another program\n");
+        assert!(override_present(&appended, applied));
+        // The block can also follow lines written by another tool.
+        let mut prepended = b"# managed by NetworkManager\n".to_vec();
+        prepended.extend_from_slice(applied);
+        assert!(override_present(&prepended, applied));
         // Our override is gone (NetworkManager rewrote the file): the saved
         // baseline is stale, so setup re-snapshots instead of refusing.
-        assert!(!stale_plan_blocks_setup(Ok(false)));
-        // An unreadable state must not be treated as a conflict; re-preparing
-        // will report the real error.
-        assert!(!stale_plan_blocks_setup(
-            Err("resolvectl недоступен".into())
+        assert!(!override_present(
+            b"# NetworkManager\nnameserver 192.0.2.1\n",
+            applied
         ));
+        // A partially removed block is not an active override either.
+        assert!(!override_present(
+            b"# ULTIMATE ANTIGRAVITY PATCHER\n",
+            applied
+        ));
+        assert!(!override_present(applied, b""));
     }
 
     #[test]
