@@ -480,7 +480,7 @@ mod registry {
                             break Some(
                                 String::from_utf16(&units[..len as usize])
                                     .map_err(|_| "NRPT: неверное имя ключа")?,
-                            )
+                            );
                         }
                         NO_MORE_ITEMS => break None,
                         MORE_DATA if capacity < 65536 => capacity *= 2,
@@ -855,9 +855,11 @@ mod registry {
             assert_eq!(partial.skipped, vec!["one.test"]);
             let (_, second) = read_rules(HKCU, &fixture.local).unwrap();
             assert_eq!(second.iter().filter(|r| r.owned()).count(), 1);
-            assert!(!second
-                .iter()
-                .any(|r| r.owned() && r.namespaces.contains(&"one.test".to_string())));
+            assert!(
+                !second
+                    .iter()
+                    .any(|r| r.owned() && r.namespaces.contains(&"one.test".to_string()))
+            );
             let parent = Key::open(HKCU, &fixture.local, KEY_READ | KEY_WRITE)
                 .unwrap()
                 .unwrap();
@@ -892,9 +894,11 @@ mod registry {
             assert!(plan.rules.is_empty());
             assert_eq!(plan.skipped, vec!["one.test"]);
             assert!(read_rules(HKCU, &fixture.local).unwrap().1.is_empty());
-            assert!(Key::open(HKCU, &fixture.policy, KEY_READ)
-                .unwrap()
-                .is_some());
+            assert!(
+                Key::open(HKCU, &fixture.policy, KEY_READ)
+                    .unwrap()
+                    .is_some()
+            );
         }
         #[test]
         fn all_skipped_apply_and_rollback_preserve_foreign_values_byte_for_byte() {
@@ -951,10 +955,11 @@ mod registry {
                 inv.foreign_rules[0].nameservers,
                 vec!["192.0.2.1", "2001:db8::1"]
             );
-            assert!(inv
-                .foreign_rules
-                .iter()
-                .any(|rule| rule.id == "policy:{policy}"));
+            assert!(
+                inv.foreign_rules
+                    .iter()
+                    .any(|rule| rule.id == "policy:{policy}")
+            );
         }
         #[test]
         fn fresh_collision_is_skipped_and_unreadable_namespace_type_is_an_error() {
@@ -1087,15 +1092,22 @@ mod tests {
     fn effective_policy_accepts_ip_objects_and_reports_override_or_empty_servers() {
         let expected = vec![("example.test".into(), "127.0.0.53;::1".into())];
         for (servers, count) in [
-            ("@([System.Net.IPAddress]::Parse('::1'), [System.Net.IPAddress]::Parse('127.0.0.53'))", 0),
+            (
+                "@([System.Net.IPAddress]::Parse('::1'), [System.Net.IPAddress]::Parse('127.0.0.53'))",
+                0,
+            ),
             ("@('127.0.0.53;0:0:0:0:0:0:0:1')", 0),
             ("@('::1','8.8.8.8')", 1),
             ("@()", 1),
         ] {
-            let body = format!("[pscustomobject]@{{ Namespace=@('EXAMPLE.TEST.'); NameServers={servers} }}");
+            let body = format!(
+                "[pscustomobject]@{{ Namespace=@('EXAMPLE.TEST.'); NameServers={servers} }}"
+            );
             let issues = mock_effective(&expected, &body).unwrap();
             assert_eq!(issues.len(), count);
-            if count > 0 { assert_eq!(issues[0].namespace, "example.test"); }
+            if count > 0 {
+                assert_eq!(issues[0].namespace, "example.test");
+            }
         }
     }
     #[cfg(windows)]
@@ -1123,9 +1135,11 @@ mod tests {
     #[test]
     fn effective_policy_query_failure_is_an_error_with_utf8_message() {
         let expected = vec![("example.test".into(), "127.0.0.53".into())];
-        assert!(mock_effective(&expected, "throw 'Ошибка проверки сети'")
-            .unwrap_err()
-            .contains("Ошибка проверки сети"));
+        assert!(
+            mock_effective(&expected, "throw 'Ошибка проверки сети'")
+                .unwrap_err()
+                .contains("Ошибка проверки сети")
+        );
         assert_eq!(mock_effective(&expected, "return @()").unwrap().len(), 1);
         assert!(parse_effective_output(b"not json").is_err());
     }

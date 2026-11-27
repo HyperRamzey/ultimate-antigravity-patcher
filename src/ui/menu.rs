@@ -1,17 +1,17 @@
 use crate::core::detector::{
-    find_installation_targets, find_installations, find_targets_in_path, recover_installations,
-    recover_targets_in_path, FoundTarget,
+    FoundTarget, find_installation_targets, find_installations, find_targets_in_path,
+    recover_installations, recover_targets_in_path,
 };
 use crate::core::harness::{self, HarnessState};
-use crate::core::patcher::{patch_target, restore_target, PatchOutcome};
+use crate::core::patcher::{PatchOutcome, patch_target, restore_target};
 use crate::core::patchset;
 use crate::core::v8_cache::clear_ide_v8_caches;
 use crate::diagnostics::attempt::{AttemptOutcome, AttemptRecorder, Operation};
-use crate::net::{apply_dns_rules, remove_dns_rules, NetworkSetup, SetupProgress, SetupStage};
+use crate::net::{NetworkSetup, SetupProgress, SetupStage, apply_dns_rules, remove_dns_rules};
 use crate::system::env::{display_path, expand_env_vars};
 use crate::ui::dashboard::{banner, print_dashboard};
-use crate::ui::style::{self, mark, paint, Tone};
-use crate::ui::terminal::{clear_screen, pause, prompt, Progress, Steps};
+use crate::ui::style::{self, Tone, mark, paint};
+use crate::ui::terminal::{Progress, Steps, clear_screen, pause, prompt};
 use std::path::Path;
 use std::time::Instant;
 
@@ -52,7 +52,7 @@ fn configure_connection_with<T>(
 
 #[cfg(test)]
 mod setup_tests {
-    use super::{configure_connection_with, continue_setup, FileSetupOutcome};
+    use super::{FileSetupOutcome, configure_connection_with, continue_setup};
 
     #[test]
     fn cancelled_or_blocked_file_setup_skips_all_following_mutations() {
@@ -275,7 +275,7 @@ fn advice_for(cause: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod problem_tests {
-    use super::{advice_for, readable_cause, ADVICE_DIAGNOSTICS};
+    use super::{ADVICE_DIAGNOSTICS, advice_for, readable_cause};
 
     #[test]
     fn os_codes_are_hidden_and_common_failures_get_advice() {
@@ -707,18 +707,15 @@ fn network_result(setup: &NetworkSetup, summary: &mut Summary) -> SetupStatus {
 const BROWSER_UNCHECKED: &str =
     "Веб-версии Gemini и AI Studio могут не работать. На Antigravity это не влияет.";
 
-const BROWSER_MAY_NEED_DOH_OFF: &str =
-    "Веб-версии Gemini и AI Studio могут не работать, если в браузере включён «Безопасный DNS» (DoH); приложение Gemini Desktop не поддерживается.";
+const BROWSER_MAY_NEED_DOH_OFF: &str = "Веб-версии Gemini и AI Studio могут не работать, если в браузере включён «Безопасный DNS» (DoH); приложение Gemini Desktop не поддерживается.";
 
 #[cfg(windows)]
-const BROWSER_VPN: &str =
-    "Веб-версии Gemini и AI Studio могут не работать: во время настройки был \
+const BROWSER_VPN: &str = "Веб-версии Gemini и AI Studio могут не работать: во время настройки был \
      включён VPN. Если они не открываются в браузере, отключите VPN и включите обход ещё раз. \
      На Antigravity это не влияет.";
 
 #[cfg(windows)]
-const BROWSER_FOLLOWS_VPN: &str =
-    "Пока включён VPN, веб-версии Gemini и AI Studio открываются через него. Когда вы \
+const BROWSER_FOLLOWS_VPN: &str = "Пока включён VPN, веб-версии Gemini и AI Studio открываются через него. Когда вы \
      отключите VPN, утилита сама включит для них обход, перезапускать её не нужно. \
      На Antigravity это не влияет.";
 
@@ -730,7 +727,7 @@ fn apply_connection_and_launch(
 ) -> SetupStatus {
     use crate::net::windows_connect;
     use crate::system::windows_connect_launch::{
-        launch_desktop, remove_retired_browser_profile, DesktopLaunch,
+        DesktopLaunch, launch_desktop, remove_retired_browser_profile,
     };
 
     remove_retired_browser_profile();
@@ -1018,7 +1015,9 @@ fn pi_mode_apply(enable: bool) -> bool {
         .filter(|t| harness::is_supported_target(t.kind))
         .collect();
     if targets.is_empty() {
-        eprintln!("  \x1b[31m✗\x1b[0m Нет целей, поддерживающих Pi-режим (языковой сервер или agy).");
+        eprintln!(
+            "  \x1b[31m✗\x1b[0m Нет целей, поддерживающих Pi-режим (языковой сервер или agy)."
+        );
         return false;
     }
     let paths: Vec<_> = targets.iter().map(|t| t.path.clone()).collect();
@@ -1063,7 +1062,10 @@ fn print_harness_result(
             true
         }
         Ok(PatchOutcome::AlreadyPatched) => {
-            println!("  \x1b[92m✓\x1b[0m {label}: {}", harness::state_label(HarnessState::On));
+            println!(
+                "  \x1b[92m✓\x1b[0m {label}: {}",
+                harness::state_label(HarnessState::On)
+            );
             true
         }
         Ok(PatchOutcome::Restored | PatchOutcome::AlreadyStock) => {
@@ -1142,7 +1144,13 @@ pub fn handle_patch_selection() -> bool {
                     item.available
                 )
             };
-            println!("  \x1b[96m[{}]\x1b[0m {} {:<24} {}", index + 1, mark, item.title, note);
+            println!(
+                "  \x1b[96m[{}]\x1b[0m {} {:<24} {}",
+                index + 1,
+                mark,
+                item.title,
+                note
+            );
             println!("      \x1b[90m{}\x1b[0m", item.effect);
         }
         println!(
@@ -1168,10 +1176,7 @@ pub fn handle_patch_selection() -> bool {
                     }
                 }
                 _ => {
-                    println!(
-                        "  Нужно число от 1 до {}, либо a, n, s или 0.",
-                        items.len()
-                    );
+                    println!("  Нужно число от 1 до {}, либо a, n, s или 0.", items.len());
                     std::thread::sleep(std::time::Duration::from_millis(400));
                 }
             },
@@ -1220,7 +1225,8 @@ fn apply_selection(
     selection: &patchset::Selection,
 ) -> bool {
     let paths: Vec<_> = targets.iter().map(|target| target.path.clone()).collect();
-    if !ensure_application_closed(&paths, "применению выбранных патчей", None) {
+    if !ensure_application_closed(&paths, "применению выбранных патчей", None)
+    {
         return false;
     }
     let mut ok = true;
@@ -1355,7 +1361,7 @@ fn add_manual_path() {
 
 fn remove_manual_path(saved: &[std::path::PathBuf]) {
     use crate::core::detector::found_automatically;
-    use crate::core::patcher::{check_target_state, BinaryState};
+    use crate::core::patcher::{BinaryState, check_target_state};
     let choice = prompt(&format!(
         "Номер пути, который убрать [1-{}], Enter — отмена: ",
         saved.len()
@@ -1419,7 +1425,9 @@ fn remove_manual_path(saved: &[std::path::PathBuf]) {
         Err(error) => operation_error("Не удалось убрать путь", &error),
     }
     if automatic {
-        println!("  Эта установка находится и без сохранённого пути: статус и пункты [1] и [6] по-прежнему её учитывают.");
+        println!(
+            "  Эта установка находится и без сохранённого пути: статус и пункты [1] и [6] по-прежнему её учитывают."
+        );
     }
     pause();
 }
@@ -1440,7 +1448,7 @@ fn restore_targets(targets: Vec<FoundTarget>) -> bool {
 }
 
 fn print_found_targets(root: &Path, targets: &[FoundTarget]) {
-    use crate::core::patcher::{check_target_state, BinaryState};
+    use crate::core::patcher::{BinaryState, check_target_state};
     for target in targets {
         let file = target
             .path

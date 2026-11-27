@@ -1,5 +1,5 @@
-use super::detector::{find_targets_in_path, recover_targets_in_path, FoundTarget, TargetKind};
-use super::patcher::{check_target_state, BinaryState};
+use super::detector::{FoundTarget, TargetKind, find_targets_in_path, recover_targets_in_path};
+use super::patcher::{BinaryState, check_target_state};
 use crate::net::config;
 use crate::system::{env::mask_path, fs_utils::robust_write_file};
 use std::fs;
@@ -162,9 +162,11 @@ mod tests {
         fs::write(install.join("resources/app.asar"), b"fixture").unwrap();
         fs::write(out.join("main.js"), b"require('./bootstrap')").unwrap();
         assert!(!find_targets_in_path(&install).is_empty());
-        assert!(validate(&install)
-            .unwrap_err()
-            .contains("нет кода Antigravity"));
+        assert!(
+            validate(&install)
+                .unwrap_err()
+                .contains("нет кода Antigravity")
+        );
 
         // The Antigravity app: its own archive has no IDE code, its language
         // server identifies it.

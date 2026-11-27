@@ -8,7 +8,7 @@ use crate::{
     system::fs_utils::robust_write_file,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     cell::Cell,
     fs,
@@ -455,7 +455,9 @@ mod tests {
             "patch_files",
             "Operation not permitted (os error 1) at /Users/SECRET_USER/Applications/Antigravity.app/Contents/Resources/bin/language_server",
             Some(TargetKind::LanguageServer),
-            Some(Path::new("/Applications/Antigravity.app/Contents/Resources/bin/language_server")),
+            Some(Path::new(
+                "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+            )),
         );
         assert_eq!(eperm.reason, "app_management_blocked");
         assert_eq!(eperm.os_error, Some(1));

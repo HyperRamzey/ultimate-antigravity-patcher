@@ -1333,10 +1333,12 @@ mod detection_tests {
             vec![std::fs::canonicalize(cli).unwrap()]
         );
         #[cfg(unix)]
-        assert!(std::fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
@@ -1353,7 +1355,7 @@ mod detection_tests {
 
     #[test]
     fn interrupted_ide_patch_is_discovered_and_exactly_rolled_back() {
-        use crate::core::patcher::{patch_target, restore_target, PatchOutcome};
+        use crate::core::patcher::{PatchOutcome, patch_target, restore_target};
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("out");
         std::fs::create_dir(&folder).unwrap();
@@ -1598,11 +1600,15 @@ mod detection_tests {
         assert_eq!(explicit.len(), 1);
         assert_eq!(explicit[0].kind, TargetKind::AgyCli);
         let discovered = find_targets_in_path(directory);
-        assert!(discovered
-            .iter()
-            .any(|target| { target.path == path && target.kind == TargetKind::AgyCli }));
-        assert!(cli_files_in_dirs(&[directory.to_path_buf()])
-            .contains(&std::fs::canonicalize(&path).unwrap()));
+        assert!(
+            discovered
+                .iter()
+                .any(|target| { target.path == path && target.kind == TargetKind::AgyCli })
+        );
+        assert!(
+            cli_files_in_dirs(&[directory.to_path_buf()])
+                .contains(&std::fs::canonicalize(&path).unwrap())
+        );
     }
 
     #[test]
@@ -1638,10 +1644,12 @@ mod detection_tests {
             cli_files_in_dirs(&[linked_dir]),
             vec![std::fs::canonicalize(&cli).unwrap()]
         );
-        assert!(std::fs::symlink_metadata(link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            std::fs::symlink_metadata(link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 }
 

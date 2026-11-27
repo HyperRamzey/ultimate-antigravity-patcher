@@ -9,7 +9,7 @@
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 

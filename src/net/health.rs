@@ -1,7 +1,7 @@
 use native_tls::TlsConnector;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 pub const PROBE_BUDGET: Duration = Duration::from_millis(4500);
@@ -459,8 +459,8 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
-    fn diagnostic_deadline_keeps_fast_results_and_resolved_addresses_without_joining_stalled_workers(
-    ) {
+    fn diagnostic_deadline_keeps_fast_results_and_resolved_addresses_without_joining_stalled_workers()
+     {
         let started = Instant::now();
         let reports = probe_hosts_with(
             &["slow-dns.invalid", "fast.invalid", "slow-tls.invalid"],
@@ -488,11 +488,13 @@ pub(crate) mod tests {
         assert_eq!(reports[1].http_status, Some(401));
         assert!(reports[1].error.is_none());
         assert_eq!(reports[2].resolved, ["192.0.2.1"]);
-        assert!(reports[2]
-            .error
-            .as_ref()
-            .unwrap()
-            .starts_with("TCP/TLS/HTTP:"));
+        assert!(
+            reports[2]
+                .error
+                .as_ref()
+                .unwrap()
+                .starts_with("TCP/TLS/HTTP:")
+        );
     }
 
     #[test]
@@ -569,20 +571,24 @@ pub(crate) mod tests {
         gate.1.notify_all();
         collector.join().unwrap();
         let reports = result.expect("Collection must finish while DNS workers are blocked");
-        assert!(reports
-            .iter()
-            .all(|report| report.error.as_ref().unwrap().starts_with("DNS:")));
+        assert!(
+            reports
+                .iter()
+                .all(|report| report.error.as_ref().unwrap().starts_with("DNS:"))
+        );
         let reports = probe_hosts_with(
             &["no-work.invalid"],
             Duration::ZERO,
             |_| panic!("No DNS without a remaining budget"),
             |_, _, _| panic!("No TLS without a remaining budget"),
         );
-        assert!(reports[0]
-            .error
-            .as_ref()
-            .unwrap()
-            .contains("срок проверки истёк"));
+        assert!(
+            reports[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("срок проверки истёк")
+        );
     }
 
     #[test]
@@ -695,26 +701,30 @@ pub(crate) mod tests {
             server.join().unwrap();
         }
         let (addr, server) = server(b"HTTP/1.1 200 OK\r\n\r\n".to_vec(), Duration::ZERO);
-        assert!(probe_with_connector(
-            TcpStream::connect(addr).unwrap(),
-            "wrong-host.invalid",
-            Instant::now() + Duration::from_secs(3),
-            &trusted
-        )
-        .is_err());
+        assert!(
+            probe_with_connector(
+                TcpStream::connect(addr).unwrap(),
+                "wrong-host.invalid",
+                Instant::now() + Duration::from_secs(3),
+                &trusted
+            )
+            .is_err()
+        );
         server.join().unwrap();
         let (addr, server) = self::server(
             b"HTTP/1.1 200 OK\r\nLong: header-value\r\n\r\n".to_vec(),
             Duration::from_millis(70),
         );
         let start = Instant::now();
-        assert!(probe_with_connector(
-            TcpStream::connect(addr).unwrap(),
-            "localhost",
-            start + Duration::from_millis(350),
-            &trusted
-        )
-        .is_err());
+        assert!(
+            probe_with_connector(
+                TcpStream::connect(addr).unwrap(),
+                "localhost",
+                start + Duration::from_millis(350),
+                &trusted
+            )
+            .is_err()
+        );
         assert!(start.elapsed() < Duration::from_secs(2));
         server.join().unwrap();
     }

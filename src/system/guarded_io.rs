@@ -81,7 +81,7 @@ fn open_locked(path: &Path) -> Result<fs::File, String> {
 fn rename_handle(file: &fs::File, destination: &Path) -> Result<(), String> {
     use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
-        FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
+        FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
     };
     let absolute = fs::canonicalize(parent(destination))
         .map_err(|e| e.to_string())?
@@ -269,7 +269,7 @@ fn recover_from(
                 return Err(format!(
                     "Восстановите сохранённый файл {}: {e}",
                     captured.display()
-                ))
+                ));
             }
         }
         let dir = captured.parent().ok_or("Нет каталога восстановления")?;
@@ -474,17 +474,21 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("app");
             fs::write(&path, b"patched").unwrap();
-            assert!(replace_with(&path, Some(b"patched"), after, |stage| {
-                if stage == Stage::Publish {
-                    fs::write(&path, b"new version").unwrap();
-                }
-            })
-            .is_err());
+            assert!(
+                replace_with(&path, Some(b"patched"), after, |stage| {
+                    if stage == Stage::Publish {
+                        fs::write(&path, b"new version").unwrap();
+                    }
+                })
+                .is_err()
+            );
             assert_eq!(fs::read(&path).unwrap(), b"new version");
-            assert!(fs::read_dir(dir.path())
-                .unwrap()
-                .flatten()
-                .any(|e| e.path().join("captured").is_file()));
+            assert!(
+                fs::read_dir(dir.path())
+                    .unwrap()
+                    .flatten()
+                    .any(|e| e.path().join("captured").is_file())
+            );
         }
     }
     #[test]
@@ -492,17 +496,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app");
         fs::write(&path, b"patched").unwrap();
-        assert!(std::panic::catch_unwind(|| replace_with(
-            &path,
-            Some(b"patched"),
-            Some(b"stock"),
-            |stage| {
-                if stage == Stage::Claimed {
-                    panic!("simulated interruption");
+        assert!(
+            std::panic::catch_unwind(|| replace_with(
+                &path,
+                Some(b"patched"),
+                Some(b"stock"),
+                |stage| {
+                    if stage == Stage::Claimed {
+                        panic!("simulated interruption");
+                    }
                 }
-            }
-        ))
-        .is_err());
+            ))
+            .is_err()
+        );
         assert!(!path.exists());
         recover_pending(&path).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"patched");

@@ -438,8 +438,18 @@ mod tests {
     #[test]
     fn signals_are_recent_specific_and_never_claim_completion() {
         let parse = |s: &str| event(s, now(), time::UtcOffset::UTC).map(|e| e.state);
-        assert_eq!(parse("I0926 11:59:00.123456 123 client.go:42] StreamGenerateContent ResponseID: private-id"), Some(State::StreamStarted));
-        assert_eq!(parse("2026-09-26T14:59:00+03:00 [error] StreamGenerateContent: service not available in your location"), Some(State::RegionBlocked));
+        assert_eq!(
+            parse(
+                "I0926 11:59:00.123456 123 client.go:42] StreamGenerateContent ResponseID: private-id"
+            ),
+            Some(State::StreamStarted)
+        );
+        assert_eq!(
+            parse(
+                "2026-09-26T14:59:00+03:00 [error] StreamGenerateContent: service not available in your location"
+            ),
+            Some(State::RegionBlocked)
+        );
         assert_eq!(
             parse("2026-09-26T11:59:00Z [error] StreamGenerateContent: verify your account"),
             Some(State::VerificationRequired)
@@ -448,7 +458,12 @@ mod tests {
             parse("2026-09-26T11:59:00Z [error] StreamGenerateContent: quota exceeded"),
             Some(State::RateLimited)
         );
-        assert_eq!(parse("2026-09-26T11:59:00Z [error] Cascade: You do not have a valid license of this product (#3501)"), Some(State::LicenseRequired));
+        assert_eq!(
+            parse(
+                "2026-09-26T11:59:00Z [error] Cascade: You do not have a valid license of this product (#3501)"
+            ),
+            Some(State::LicenseRequired)
+        );
         assert_eq!(
             parse("2026-09-26T11:59:00Z [error] Cascade: unexpected EOF"),
             Some(State::RequestFailed)
@@ -533,19 +548,23 @@ mod tests {
             .unwrap()
             .assume_utc()
             .unix_timestamp();
-        assert!(event(
-            "I1231 23:59:00.0 1 file.go:1] StreamGenerateContent ResponseID: x",
-            now,
-            time::UtcOffset::UTC
-        )
-        .is_some());
+        assert!(
+            event(
+                "I1231 23:59:00.0 1 file.go:1] StreamGenerateContent ResponseID: x",
+                now,
+                time::UtcOffset::UTC
+            )
+            .is_some()
+        );
         let offset = time::UtcOffset::from_hms(3, 0, 0).unwrap();
-        assert!(event(
-            "2027-01-01 03:00:00 StreamGenerateContent ResponseID: x",
-            now,
-            offset
-        )
-        .is_some());
+        assert!(
+            event(
+                "2027-01-01 03:00:00 StreamGenerateContent ResponseID: x",
+                now,
+                offset
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -582,11 +601,13 @@ mod tests {
             scan(&[dir.path().into()], now(), time::UtcOffset::UTC).state,
             State::NoRecentEvents
         );
-        assert!(event(
-            "2026-09-26T11:59:00Z received prompt: StreamGenerateContent ResponseID: pretend",
-            now(),
-            time::UtcOffset::UTC
-        )
-        .is_none());
+        assert!(
+            event(
+                "2026-09-26T11:59:00Z received prompt: StreamGenerateContent ResponseID: pretend",
+                now(),
+                time::UtcOffset::UTC
+            )
+            .is_none()
+        );
     }
 }

@@ -843,25 +843,27 @@ fn start_tcp_listener(addr: &str) -> Result<(), String> {
     let rx = Arc::new(Mutex::new(rx));
     for _ in 0..8 {
         let rx = Arc::clone(&rx);
-        thread::spawn(move || loop {
-            let Ok(mut stream) = rx.lock().unwrap().recv() else {
-                break;
-            };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-            let mut length = [0; 2];
-            if stream.read_exact(&mut length).is_err() {
-                continue;
-            }
-            let mut query = vec![0; u16::from_be_bytes(length) as usize];
-            if query.len() < 12 || stream.read_exact(&mut query).is_err() {
-                continue;
-            }
-            if let Some(reply) = relay(&query, RoutePolicy::Physical) {
-                if let Ok(length) = u16::try_from(reply.len()) {
-                    let _ = stream
-                        .write_all(&length.to_be_bytes())
-                        .and_then(|_| stream.write_all(&reply));
+        thread::spawn(move || {
+            loop {
+                let Ok(mut stream) = rx.lock().unwrap().recv() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let mut length = [0; 2];
+                if stream.read_exact(&mut length).is_err() {
+                    continue;
+                }
+                let mut query = vec![0; u16::from_be_bytes(length) as usize];
+                if query.len() < 12 || stream.read_exact(&mut query).is_err() {
+                    continue;
+                }
+                if let Some(reply) = relay(&query, RoutePolicy::Physical) {
+                    if let Ok(length) = u16::try_from(reply.len()) {
+                        let _ = stream
+                            .write_all(&length.to_be_bytes())
+                            .and_then(|_| stream.write_all(&reply));
+                    }
                 }
             }
         });
@@ -962,8 +964,14 @@ mod tests {
         crate::system::legacy::adopt_state(&legacy, &current).unwrap();
 
         assert_eq!(choose_state_dir(&current, &legacy), current);
-        assert_eq!(fs::read(current.join("proxy_rank.conf")).unwrap(), b"ranked");
-        assert_eq!(fs::read(current.join("linux-dns.json")).unwrap(), b"{\"dns\":1}");
+        assert_eq!(
+            fs::read(current.join("proxy_rank.conf")).unwrap(),
+            b"ranked"
+        );
+        assert_eq!(
+            fs::read(current.join("linux-dns.json")).unwrap(),
+            b"{\"dns\":1}"
+        );
         assert_eq!(fs::read(current.join("iface.conf")).unwrap(), b"2");
     }
 
@@ -1110,14 +1118,18 @@ mod tests {
         let mut refresh = NetworkRefresh::default();
         let original = Some((7, "192.0.2.1".parse().unwrap()));
         let changed = Some((9, "198.51.100.1".parse().unwrap()));
-        assert!(refresh
-            .update(original, |_, _| Err("foreground owns lock".into()))
-            .is_err());
+        assert!(
+            refresh
+                .update(original, |_, _| Err("foreground owns lock".into()))
+                .is_err()
+        );
         assert_eq!(refresh.applied, None);
         refresh.update(original, |_, _| Ok(())).unwrap();
-        assert!(refresh
-            .update(changed, |_, _| Err("route operation failed".into()))
-            .is_err());
+        assert!(
+            refresh
+                .update(changed, |_, _| Err("route operation failed".into()))
+                .is_err()
+        );
         assert_eq!(refresh.applied, original);
         let mut retried = false;
         refresh

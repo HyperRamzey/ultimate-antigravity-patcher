@@ -120,7 +120,7 @@ mod windows {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, LocalFree, FILETIME, HANDLE, WAIT_TIMEOUT},
+        Foundation::{CloseHandle, FILETIME, HANDLE, LocalFree, WAIT_TIMEOUT},
         System::{
             Registry::{HKEY, HKEY_CURRENT_USER, HKEY_USERS},
             Threading::*,
@@ -459,14 +459,18 @@ mod windows {
             let (pid, time) = parse_process(&origin).unwrap();
             let mut reused = handoff.clone();
             reused.process = Some(format!("{pid}:{}", time + 1));
-            assert!(initialize_checked(&reused, true)
-                .unwrap_err()
-                .contains("PID"));
+            assert!(
+                initialize_checked(&reused, true)
+                    .unwrap_err()
+                    .contains("PID")
+            );
             let mut foreign = handoff.clone();
             foreign.process = Some(std::env::var("ABR_TEST_OTHER_IMAGE").unwrap());
-            assert!(initialize_checked(&foreign, true)
-                .unwrap_err()
-                .contains("другой программе"));
+            assert!(
+                initialize_checked(&foreign, true)
+                    .unwrap_err()
+                    .contains("другой программе")
+            );
             let mut absent = handoff.clone();
             absent.process = Some(format!("{}:1", u32::MAX));
             assert!(initialize_checked(&absent, true).is_err());
@@ -702,12 +706,14 @@ mod tests {
         let (args, _) =
             take_handoff(vec!["tool".into(), format!("{ORIGIN_UID}501").into()]).unwrap();
         assert_eq!(args.len(), 1);
-        assert!(take_handoff(vec![
-            "tool".into(),
-            format!("{ORIGIN_UID}501").into(),
-            format!("{ORIGIN_UID}502").into()
-        ])
-        .is_err());
+        assert!(
+            take_handoff(vec![
+                "tool".into(),
+                format!("{ORIGIN_UID}501").into(),
+                format!("{ORIGIN_UID}502").into()
+            ])
+            .is_err()
+        );
     }
     #[test]
     fn sudo_selects_one_origin_and_never_adds_an_unrelated_console_user() {

@@ -602,7 +602,7 @@ fn restore_tcp_snapshot() -> Result<Vec<String>, String> {
     }
     fs::remove_file(tcp_state_path()).map_err(|e| e.to_string())?;
     Ok(vec![
-        "Исходные TCP параметры восстановлены и проверены".into()
+        "Исходные TCP параметры восстановлены и проверены".into(),
     ])
 }
 

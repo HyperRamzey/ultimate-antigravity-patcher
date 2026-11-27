@@ -8,8 +8,7 @@
 //! патчами: правки третьего рода не затираются.
 use crate::core::{
     detector::{FoundTarget, TargetKind},
-    harness,
-    patcher,
+    harness, patcher,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -186,8 +185,7 @@ pub(crate) fn rebuild(
     let (stock, from_journal) = stock_bytes(&target.path, current)?;
     if !from_journal
         && !selection.region
-        && patcher::plan_region(&stock, target.kind)
-            .is_ok_and(|plan| plan.existing > 0)
+        && patcher::plan_region(&stock, target.kind).is_ok_and(|plan| plan.existing > 0)
     {
         return Err(
             "гейт региона пропатчен не этим инструментом и исходного эталона нет;              отключение не выполнено"
@@ -214,7 +212,9 @@ pub(crate) fn rebuild(
         data = patcher::plan_region(&data, target.kind)?.data.into_owned();
     }
     if harness::is_supported_target(target.kind) && !selection.pi.is_empty() {
-        data = harness::plan_selected(&data, &selection.pi)?.data.into_owned();
+        data = harness::plan_selected(&data, &selection.pi)?
+            .data
+            .into_owned();
     }
     if data.len() != current.len() {
         return Err("изменён размер файла; запись отменена".into());
@@ -283,7 +283,10 @@ fn covered(range: (usize, usize), allowed: &[(usize, usize)]) -> bool {
 pub fn is_selectable(kind: TargetKind) -> bool {
     matches!(
         kind,
-        TargetKind::LanguageServer | TargetKind::AgyCli | TargetKind::IdeMainJs | TargetKind::IdeAsar
+        TargetKind::LanguageServer
+            | TargetKind::AgyCli
+            | TargetKind::IdeMainJs
+            | TargetKind::IdeAsar
     )
 }
 
@@ -442,9 +445,11 @@ mod tests {
         );
 
         apply_target(&target, &Selection::default()).unwrap();
-        assert!(inventory(&[target])
-            .iter()
-            .all(|item| item.state() == ItemState::Off));
+        assert!(
+            inventory(&[target])
+                .iter()
+                .all(|item| item.state() == ItemState::Off)
+        );
     }
 
     /// Правки вне известных патчей переживают операцию: файл берётся как эталон
@@ -455,9 +460,11 @@ mod tests {
         let mut stock = build_elf(&region_gate_x64(), &harness_text(None));
         let spans = harness::span_positions(&stock);
         let outside = spans.iter().map(|(start, _)| *start).min().unwrap() - 1;
-        assert!(spans
-            .iter()
-            .all(|(start, end)| !(outside >= *start && outside < *end)));
+        assert!(
+            spans
+                .iter()
+                .all(|(start, end)| !(outside >= *start && outside < *end))
+        );
         stock[outside] = b'X';
         let target = target(dir.path(), &stock);
 
@@ -467,7 +474,11 @@ mod tests {
         assert!(patched.windows(GATE_FIX.len()).any(|w| w == GATE_FIX));
 
         apply_target(&target, &Selection::default()).unwrap();
-        assert_eq!(fs::read(&target.path).unwrap(), stock, "эталон восстановлен неточно");
+        assert_eq!(
+            fs::read(&target.path).unwrap(),
+            stock,
+            "эталон восстановлен неточно"
+        );
     }
 
     /// Файл поменяли вне Инструмента после записи журнала — операцию отменяем.
@@ -482,7 +493,10 @@ mod tests {
         poked[last] ^= 0xFF;
         fs::write(&target.path, &poked).unwrap();
         let error = apply_target(&target, &Selection::default()).unwrap_err();
-        assert!(error.contains("не соответствует") || error.contains("backup"), "{error}");
+        assert!(
+            error.contains("не соответствует") || error.contains("backup"),
+            "{error}"
+        );
         assert_eq!(fs::read(&target.path).unwrap(), poked);
     }
 
@@ -549,7 +563,11 @@ mod tests {
 
         let items = inventory(&[target.clone()]);
         assert_eq!(items.first().unwrap().state(), ItemState::On);
-        assert!(items[1..].iter().all(|item| item.state() == ItemState::Absent));
+        assert!(
+            items[1..]
+                .iter()
+                .all(|item| item.state() == ItemState::Absent)
+        );
 
         assert!(apply_target(&target, &Selection::default()).unwrap() > 0);
         assert_eq!(fs::read(&target.path).unwrap(), stock);

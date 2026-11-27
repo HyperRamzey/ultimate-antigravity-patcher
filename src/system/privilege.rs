@@ -130,9 +130,9 @@ pub fn ensure_admin() {
 
         use windows_sys::Win32::{
             Foundation::{CloseHandle, WAIT_OBJECT_0},
-            System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE},
+            System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
             UI::{
-                Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
+                Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
                 WindowsAndMessaging::SW_SHOWNORMAL,
             },
         };

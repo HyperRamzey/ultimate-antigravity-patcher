@@ -75,7 +75,7 @@ pub(crate) fn migrate_app_backup(path: &Path) -> Result<(), String> {
         Err(error) => {
             return Err(format!(
                 "Не удалось вынести старый backup из приложения: {error}"
-            ))
+            ));
         }
     }
     copy_legacy_directory(&source, &destination)?;
@@ -106,7 +106,7 @@ fn copy_legacy_directory(source: &Path, destination: &Path) -> Result<(), String
                     ()
                 }
                 Ok(_) => {
-                    return Err("Старый и новый backup различаются; обе копии сохранены".into())
+                    return Err("Старый и новый backup различаются; обе копии сохранены".into());
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     guarded_write_file(&copy, None, Some(&bytes))?;
@@ -439,10 +439,12 @@ mod tests {
         fs::write(&p, b"stock v1").unwrap();
         apply(&p, Some(b"stock v1"), b"patched v1", "cli").unwrap();
         let record = fs::read(record_path(&p).unwrap()).unwrap();
-        assert!(restore_with(&p, || {
-            fs::write(&p, b"stock v2").unwrap();
-        })
-        .is_err());
+        assert!(
+            restore_with(&p, || {
+                fs::write(&p, b"stock v2").unwrap();
+            })
+            .is_err()
+        );
         assert_eq!(fs::read(&p).unwrap(), b"stock v2");
         assert_eq!(fs::read(record_path(&p).unwrap()).unwrap(), record);
         assert_eq!(read_original(&p).unwrap(), Some(Some(b"stock v1".to_vec())));
@@ -452,10 +454,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("settings.json");
         apply(&p, None, b"managed", "settings-jsonc").unwrap();
-        assert!(restore_with(&p, || {
-            fs::write(&p, b"user preferences").unwrap();
-        })
-        .is_err());
+        assert!(
+            restore_with(&p, || {
+                fs::write(&p, b"user preferences").unwrap();
+            })
+            .is_err()
+        );
         assert_eq!(fs::read(&p).unwrap(), b"user preferences");
         assert!(has_record(&p));
     }

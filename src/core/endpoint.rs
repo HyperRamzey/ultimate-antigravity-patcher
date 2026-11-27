@@ -11,7 +11,7 @@ pub const IDE_SETTING: &str = "jetski.cloudCodeUrl";
 /// Windows and macOS switch App and CLI through `CLOUD_CODE_URL`. On Linux only
 /// IDE settings change, so App and CLI still need the regular endpoint there.
 pub fn primary_optional() -> bool {
-    use super::detector::{find_asar_in_path, find_targets_in_path, TargetKind};
+    use super::detector::{TargetKind, find_asar_in_path, find_targets_in_path};
 
     if cfg!(any(windows, target_os = "macos")) {
         return true;
@@ -32,7 +32,7 @@ pub fn primary_optional() -> bool {
 /// What remains for the user after setup skipped the regular endpoint and
 /// `apply_all` switched the clients to daily.
 pub fn primary_skip_hints() -> Vec<String> {
-    use super::detector::{find_targets_in_path, TargetKind};
+    use super::detector::{TargetKind, find_targets_in_path};
 
     let mut hints = Vec::new();
     let mut paths = Vec::new();
@@ -487,7 +487,10 @@ fn remove_settings_file(path: &Path) -> Result<(), String> {
                     )?;
                 }
                 if original_is_gateway {
-                    return Err(format!("{}: исходный endpoint локального шлюза восстановлен; автоматическое отключение шлюза отменено", path.display()));
+                    return Err(format!(
+                        "{}: исходный endpoint локального шлюза восстановлен; автоматическое отключение шлюза отменено",
+                        path.display()
+                    ));
                 }
                 return Ok(());
             }
@@ -513,7 +516,10 @@ fn remove_settings_file(path: &Path) -> Result<(), String> {
                 .and_then(|v| v.as_str())
                 .is_some_and(super::endpoint_env::is_gateway_endpoint)
             {
-                return Err(format!("{}: пользовательский endpoint локального шлюза сохранён; автоматическое отключение шлюза отменено", path.display()));
+                return Err(format!(
+                    "{}: пользовательский endpoint локального шлюза сохранён; автоматическое отключение шлюза отменено",
+                    path.display()
+                ));
             }
             // Keep provenance for a changed key: otherwise the next rollback
             // could mistake a user-selected daily endpoint for a legacy override.
@@ -538,7 +544,10 @@ fn remove_settings_file(path: &Path) -> Result<(), String> {
             crate::system::journal::retire(path, Some(updated.as_bytes()))?;
         }
         if original_is_gateway {
-            return Err(format!("{}: исходный endpoint локального шлюза восстановлен; автоматическое отключение шлюза отменено", path.display()));
+            return Err(format!(
+                "{}: исходный endpoint локального шлюза восстановлен; автоматическое отключение шлюза отменено",
+                path.display()
+            ));
         }
         return Ok(());
     }
@@ -797,7 +806,7 @@ fn remove_legacy_daily(text: &str) -> Result<Option<String>, String> {
 }
 
 fn upsert_key(text: &str, key: &str, value: &str) -> Result<String, String> {
-    use jsonc_parser::{cst::CstRootNode, ParseOptions};
+    use jsonc_parser::{ParseOptions, cst::CstRootNode};
     let bom = text.starts_with('\u{feff}');
     let text = text.trim_start_matches('\u{feff}');
     let options = ParseOptions {
@@ -857,9 +866,11 @@ mod tests {
         let original = "{\n // keep\n \"editor.fontSize\":19,\n}";
         std::fs::write(&path, original).unwrap();
         super::apply_automatic_settings(&path, "http://127.0.0.1:18443").unwrap();
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("http://127.0.0.1:18443"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("http://127.0.0.1:18443")
+        );
         super::remove_settings_file(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         let custom = "{\"jetski.cloudCodeUrl\":\"https://custom.example\"}";
@@ -894,9 +905,11 @@ mod tests {
             super::selected_host(&path).unwrap(),
             "cloudcode-pa.googleapis.com"
         );
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("// user setting"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("// user setting")
+        );
         super::remove_settings_file(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         for custom in [
@@ -914,7 +927,9 @@ mod tests {
     fn legacy_daily_cleanup_is_archived_idempotent_and_preserves_other_settings() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        let original = format!("\u{feff}{{ // preserve\n \"jetski.cloudCodeUrl\": \"{DAILY_ENDPOINT}\",\n \"editor.fontSize\": 19, }}");
+        let original = format!(
+            "\u{feff}{{ // preserve\n \"jetski.cloudCodeUrl\": \"{DAILY_ENDPOINT}\",\n \"editor.fontSize\": 19, }}"
+        );
         fs::write(&path, &original).unwrap();
         remove_settings_file(&path).unwrap();
         let cleaned = fs::read_to_string(&path).unwrap();
@@ -1091,7 +1106,9 @@ mod tests {
         for user_edit in [
             "{broken".to_string(),
             "[]".to_string(),
-            format!("{{\"jetski.cloudCodeUrl\":\"{DAILY_ENDPOINT}\",\"jetski.cloudCodeUrl\":\"https://custom.example\"}}"),
+            format!(
+                "{{\"jetski.cloudCodeUrl\":\"{DAILY_ENDPOINT}\",\"jetski.cloudCodeUrl\":\"https://custom.example\"}}"
+            ),
         ] {
             fs::write(&path, &user_edit).unwrap();
             assert!(remove_settings_file(&path).is_err());
@@ -1145,10 +1162,12 @@ mod tests {
                 serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
             legacy.as_object_mut().unwrap().remove("snapshots");
             fs::write(&record, serde_json::to_vec(&legacy).unwrap()).unwrap();
-            assert!(crate::system::journal::read_modified(&path)
-                .unwrap()
-                .unwrap()
-                .is_empty());
+            assert!(
+                crate::system::journal::read_modified(&path)
+                    .unwrap()
+                    .unwrap()
+                    .is_empty()
+            );
             let user_edit = modified.replace("14", "18");
             fs::write(&path, &user_edit).unwrap();
             remove_settings_file(&path).unwrap();
@@ -1198,7 +1217,9 @@ mod tests {
     fn preexisting_daily_endpoint_is_preserved_on_repeated_rollback() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
-        let original = format!("{{ // preexisting endpoint\n \"jetski.cloudCodeUrl\": \"{DAILY_ENDPOINT}\",\n \"editor.fontSize\": 14 }}");
+        let original = format!(
+            "{{ // preexisting endpoint\n \"jetski.cloudCodeUrl\": \"{DAILY_ENDPOINT}\",\n \"editor.fontSize\": 14 }}"
+        );
         fs::write(&path, &original).unwrap();
         select_for_test(&path, "cloudcode-pa.googleapis.com").unwrap();
         remove_settings_file(&path).unwrap();

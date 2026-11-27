@@ -6,7 +6,7 @@ use crate::{
     core::{detector, patcher},
     net, system,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -276,13 +276,15 @@ fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value 
                 None | Some(patcher::BinaryState::Unknown | patcher::BinaryState::PartiallyPatched)
             );
             let pi_mode = if inspected && crate::core::harness::is_supported_target(target.kind) {
-                crate::core::harness::report_for_path(&target.path).map(|(state, stock, patched)| {
-                    json!({
-                        "state": crate::core::harness::state_label(state),
-                        "spans_to_shorten": stock,
-                        "spans_shortened": patched,
-                    })
-                })
+                crate::core::harness::report_for_path(&target.path).map(
+                    |(state, stock, patched)| {
+                        json!({
+                            "state": crate::core::harness::state_label(state),
+                            "spans_to_shorten": stock,
+                            "spans_shortened": patched,
+                        })
+                    },
+                )
             } else {
                 None
             };

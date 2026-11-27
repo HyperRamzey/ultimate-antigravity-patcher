@@ -298,11 +298,17 @@ fn inspect_route_script(route: &OwnedRoute, owned: &[OwnedRoute]) -> String {
     } else {
         predicates.join(" -or ")
     };
-    format!("$r=@(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {{ $_.DestinationPrefix -eq '{}/32' }}); if ($r.Count -eq 0) {{ 'missing' }} elseif (@($r | Where-Object {{ $_.InterfaceIndex -eq {} -and $_.NextHop -eq '{}' }}).Count -gt 0) {{ 'present' }} elseif (@($r | Where-Object {{ -not ({tracked}) }}).Count -eq 0) {{ 'owned-stale' }} else {{ 'foreign' }}", route.ip, route.interface, route.gateway)
+    format!(
+        "$r=@(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {{ $_.DestinationPrefix -eq '{}/32' }}); if ($r.Count -eq 0) {{ 'missing' }} elseif (@($r | Where-Object {{ $_.InterfaceIndex -eq {} -and $_.NextHop -eq '{}' }}).Count -gt 0) {{ 'present' }} elseif (@($r | Where-Object {{ -not ({tracked}) }}).Count -eq 0) {{ 'owned-stale' }} else {{ 'foreign' }}",
+        route.ip, route.interface, route.gateway
+    )
 }
 #[cfg(windows)]
 fn add_route_script(route: &OwnedRoute) -> String {
-    format!("New-NetRoute -DestinationPrefix '{}/32' -InterfaceIndex {} -NextHop '{}' -RouteMetric 1 -PolicyStore ActiveStore | Out-Null", route.ip, route.interface, route.gateway)
+    format!(
+        "New-NetRoute -DestinationPrefix '{}/32' -InterfaceIndex {} -NextHop '{}' -RouteMetric 1 -PolicyStore ActiveStore | Out-Null",
+        route.ip, route.interface, route.gateway
+    )
 }
 #[cfg(windows)]
 pub fn remove_static_routes() -> Result<(), String> {
@@ -323,12 +329,18 @@ pub fn remove_static_routes() -> Result<(), String> {
 fn exact_route_query(route: &OwnedRoute) -> String {
     // Query the table first: an absent exact-prefix query is a CIM error even
     // with SilentlyContinue, and can make powershell.exe return exit code 1.
-    format!("$ownedMatches=@(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {{ $_.DestinationPrefix -eq '{}/32' -and $_.InterfaceIndex -eq {} -and $_.NextHop -eq '{}' -and $_.RouteMetric -eq 1 }})", route.ip, route.interface, route.gateway)
+    format!(
+        "$ownedMatches=@(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {{ $_.DestinationPrefix -eq '{}/32' -and $_.InterfaceIndex -eq {} -and $_.NextHop -eq '{}' -and $_.RouteMetric -eq 1 }})",
+        route.ip, route.interface, route.gateway
+    )
 }
 
 #[cfg(windows)]
 fn remove_route_script(route: &OwnedRoute) -> String {
-    format!("{}; foreach ($ownedMatch in $ownedMatches) {{ $ownedMatch | Remove-NetRoute -Confirm:$false -ErrorAction Stop }}; if ($ownedMatches.Count -gt 0) {{ 'removed' }}", exact_route_query(route))
+    format!(
+        "{}; foreach ($ownedMatch in $ownedMatches) {{ $ownedMatch | Remove-NetRoute -Confirm:$false -ErrorAction Stop }}; if ($ownedMatches.Count -gt 0) {{ 'removed' }}",
+        exact_route_query(route)
+    )
 }
 
 #[cfg(all(test, windows))]
@@ -375,7 +387,10 @@ mod tests {
             (7, "192.0.2.1", 99, Some("foreign")),
             (8, "192.0.2.1", 1, Some("foreign")),
         ] {
-            let script = format!("function Get-NetRoute {{ param($AddressFamily,$PolicyStore,$ErrorAction) [pscustomobject]@{{DestinationPrefix='192.0.2.25/32';InterfaceIndex={interface};NextHop='{gateway}';RouteMetric={metric}}} }}; {}", inspect_route_script(&desired, &[old.clone()]));
+            let script = format!(
+                "function Get-NetRoute {{ param($AddressFamily,$PolicyStore,$ErrorAction) [pscustomobject]@{{DestinationPrefix='192.0.2.25/32';InterfaceIndex={interface};NextHop='{gateway}';RouteMetric={metric}}} }}; {}",
+                inspect_route_script(&desired, &[old.clone()])
+            );
             let result = powershell(&script);
             match expected {
                 Some(expected) => assert_eq!(result.unwrap(), expected),
@@ -453,7 +468,10 @@ function New-NetRoute {{ throw 'unexpected route creation' }}
 
     #[test]
     fn missing_route_cleanup_succeeds_without_deleting_anything() {
-        let script = format!("function Get-NetRoute {{ param($AddressFamily,$PolicyStore,$ErrorAction) }}; function Remove-NetRoute {{ throw 'unexpected delete' }}; {}", remove_route_script(&route()));
+        let script = format!(
+            "function Get-NetRoute {{ param($AddressFamily,$PolicyStore,$ErrorAction) }}; function Remove-NetRoute {{ throw 'unexpected delete' }}; {}",
+            remove_route_script(&route())
+        );
         assert_eq!(powershell(&script).unwrap(), "");
     }
 

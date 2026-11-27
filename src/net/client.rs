@@ -469,7 +469,7 @@ fn query_targets(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                break
+                break;
             }
             // Windows reports an ICMP error (port unreachable, TTL expired)
             // from one server on the shared socket. Each target got exactly
@@ -557,15 +557,17 @@ mod fan_out_tests {
         assert!(started.elapsed() < Duration::from_millis(500));
 
         let started = Instant::now();
-        assert!(query_targets(
-            &query,
-            &[closed],
-            0,
-            Duration::from_secs(1),
-            is_successful_response,
-            |_| true,
-        )
-        .is_none());
+        assert!(
+            query_targets(
+                &query,
+                &[closed],
+                0,
+                Duration::from_secs(1),
+                is_successful_response,
+                |_| true,
+            )
+            .is_none()
+        );
         assert!(started.elapsed() < Duration::from_millis(500));
     }
 

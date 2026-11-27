@@ -1,12 +1,12 @@
 //! Read the Windows uninstall records for Antigravity installations.
-use super::detector::{native_cli, CLI_NAMES};
+use super::detector::{CLI_NAMES, native_cli};
 use crate::system::{env::expand_env_vars, user_context};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_NOEXPAND,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -371,8 +371,10 @@ mod tests {
     fn reads_the_real_uninstall_registration() {
         let expected = PathBuf::from(std::env::var_os("ABR_WINDOWS_REGISTERED_INSTALL").unwrap());
         let expected = fs::canonicalize(expected).unwrap();
-        assert!(find()
-            .into_iter()
-            .any(|path| fs::canonicalize(path).ok().as_ref() == Some(&expected)));
+        assert!(
+            find()
+                .into_iter()
+                .any(|path| fs::canonicalize(path).ok().as_ref() == Some(&expected))
+        );
     }
 }

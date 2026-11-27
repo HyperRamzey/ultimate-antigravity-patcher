@@ -196,7 +196,7 @@ fn prepare_fresh(if_index: u32) -> Result<(), String> {
             _ => {
                 return Err(
                     "Неизвестная настройка default-route systemd-resolved; DNS сохранён".into(),
-                )
+                );
             }
         };
         Plan {

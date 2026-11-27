@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::ui::style::{self, fit, mark, paint, Tone};
+use crate::ui::style::{self, Tone, fit, mark, paint};
 
 /// Visible characters on the spinner line: the frame width, so the line
 /// never wraps and can be redrawn in place.
@@ -116,7 +116,7 @@ impl Drop for Progress {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, Steps};
+    use super::{Steps, fit};
 
     #[test]
     fn steps_are_numbered_and_lines_fit_without_wrapping() {

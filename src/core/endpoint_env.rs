@@ -121,7 +121,7 @@ mod windows {
             return Err("CLOUD_CODE_URL: проверка записи не пройдена".into());
         }
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+            HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
         };
         unsafe {
             SendMessageTimeoutW(

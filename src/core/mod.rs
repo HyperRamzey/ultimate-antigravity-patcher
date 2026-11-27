@@ -1,12 +1,12 @@
 pub mod asar;
 pub mod detector;
-pub mod harness;
 pub mod endpoint;
 mod endpoint_env;
 #[cfg(any(target_os = "macos", test))]
 mod endpoint_macos;
 #[cfg(target_os = "macos")]
 pub mod endpoint_session;
+pub mod harness;
 pub mod install_paths;
 pub mod opcodes;
 pub mod patcher;

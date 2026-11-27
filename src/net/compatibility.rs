@@ -7,7 +7,7 @@
 use super::rank::RankedHost;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const DNS_BUDGET: Duration = Duration::from_secs(3);
@@ -229,22 +229,26 @@ mod tests {
         assert!(error.contains("нет проверенного IPv4"), "{error}");
         assert!(require_agent_pins(&["unrelated.test".into()], &rank).is_err());
         assert!(require_agent_pins(&[], &[]).is_ok());
-        assert!(require_agent_pins(
-            &[one.into()],
-            &[row(one, &["192.0.2.1"]), row(one, &["192.0.2.2"])]
-        )
-        .is_err());
+        assert!(
+            require_agent_pins(
+                &[one.into()],
+                &[row(one, &["192.0.2.1"]), row(one, &["192.0.2.2"])]
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn system_resolution_must_contain_only_the_selected_ipv4() {
         let selected = "192.0.2.1".parse().unwrap();
-        assert!(verify_resolved(
-            "agent.test",
-            selected,
-            &["192.0.2.1:443".parse().unwrap(); 2]
-        )
-        .is_ok());
+        assert!(
+            verify_resolved(
+                "agent.test",
+                selected,
+                &["192.0.2.1:443".parse().unwrap(); 2]
+            )
+            .is_ok()
+        );
         for addresses in [
             vec![],
             vec!["192.0.2.2:443".parse().unwrap()],
@@ -317,17 +321,19 @@ mod tests {
         let pins = selected_pins(&[host.into()], &[row(host, &["192.0.2.1"])]).unwrap();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = Arc::clone(&calls);
-        assert!(verify_with(
-            &pins,
-            |_| Ok(vec!["192.0.2.2:443".parse().unwrap()]),
-            move |_, _| {
-                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            },
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-        )
-        .is_err());
+        assert!(
+            verify_with(
+                &pins,
+                |_| Ok(vec!["192.0.2.2:443".parse().unwrap()]),
+                move |_, _| {
+                    observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                },
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            )
+            .is_err()
+        );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         let (release, wait) = mpsc::channel::<()>();
         let wait = std::sync::Mutex::new(wait);

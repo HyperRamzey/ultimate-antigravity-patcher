@@ -200,10 +200,11 @@ mod tests {
             Some("192.0.2.10")
         );
         let plan = nrpt::NrptInventory::default().plan(&without);
-        assert!(plan
-            .rules
-            .iter()
-            .all(|(name, _)| name != "gemini.google.com"));
+        assert!(
+            plan.rules
+                .iter()
+                .all(|(name, _)| name != "gemini.google.com")
+        );
     }
 
     #[test]

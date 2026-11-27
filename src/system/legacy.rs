@@ -96,7 +96,10 @@ fn repair_owned_by_root(dir: &Path, uid: u32, gid: u32) {
     for entry in entries.flatten() {
         let path = entry.path();
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        if fs::symlink_metadata(&path).map(|m| m.uid() == 0).unwrap_or(false) {
+        if fs::symlink_metadata(&path)
+            .map(|m| m.uid() == 0)
+            .unwrap_or(false)
+        {
             chown(&path, uid, gid);
         }
         if is_dir {
@@ -125,10 +128,14 @@ fn copy_missing(from: &Path, to: &Path) -> Result<(), String> {
         let name = entry.file_name();
         let source = entry.path();
         let target = to.join(&name);
-        if STATE_SKIP.contains(&name.to_str().unwrap_or("")) || name == *crate::system::service::EXE_NAME {
+        if STATE_SKIP.contains(&name.to_str().unwrap_or(""))
+            || name == *crate::system::service::EXE_NAME
+        {
             continue;
         }
-        let kind = entry.file_type().map_err(|e| format!("Тип {name:?}: {e}"))?;
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("Тип {name:?}: {e}"))?;
         if kind.is_dir() {
             if target.exists() {
                 copy_missing(&source, &target)?;
@@ -138,7 +145,8 @@ fn copy_missing(from: &Path, to: &Path) -> Result<(), String> {
                 .map_err(|e| format!("Создать {}: {e}", target.display()))?;
             copy_missing(&source, &target)?;
         } else if !target.exists() {
-            fs::copy(&source, &target).map_err(|e| format!("Копировать {}: {e}", source.display()))?;
+            fs::copy(&source, &target)
+                .map_err(|e| format!("Копировать {}: {e}", source.display()))?;
         }
     }
     Ok(())
@@ -155,7 +163,11 @@ mod tests {
         assert_eq!(read_root(base), base.join(BRAND_DIR), "пусто — ждём новый");
 
         fs::create_dir_all(base.join(LEGACY_BRAND_DIR).join("network")).unwrap();
-        fs::write(base.join(LEGACY_BRAND_DIR).join("network/config.json"), b"{}").unwrap();
+        fs::write(
+            base.join(LEGACY_BRAND_DIR).join("network/config.json"),
+            b"{}",
+        )
+        .unwrap();
         assert_eq!(read_root(base), base.join(LEGACY_BRAND_DIR));
 
         fs::create_dir_all(base.join(BRAND_DIR)).unwrap();
@@ -177,8 +189,14 @@ mod tests {
             fs::read(root.join("network/config.json")).unwrap(),
             b"{\"dns\":1}".to_vec()
         );
-        assert_eq!(fs::read(root.join("hosts.bak")).unwrap(), b"original".to_vec());
-        assert!(legacy.join("network/config.json").exists(), "первоисточник удалён");
+        assert_eq!(
+            fs::read(root.join("hosts.bak")).unwrap(),
+            b"original".to_vec()
+        );
+        assert!(
+            legacy.join("network/config.json").exists(),
+            "первоисточник удалён"
+        );
     }
 
     #[test]
@@ -192,7 +210,10 @@ mod tests {
         fs::write(legacy.join("ag_dns"), b"\x7fELFold").unwrap();
 
         adopt_state(&legacy, &current).unwrap();
-        assert_eq!(fs::read(current.join("proxy_rank.conf")).unwrap(), b"ranked");
+        assert_eq!(
+            fs::read(current.join("proxy_rank.conf")).unwrap(),
+            b"ranked"
+        );
         assert_eq!(fs::read(current.join("iface.conf")).unwrap(), b"2");
         assert!(
             !current.join("ag_dns").exists(),
@@ -269,6 +290,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         assert_eq!(adopt_root(base).unwrap(), base.join(BRAND_DIR));
-        assert!(!base.join(BRAND_DIR).exists(), "пустой перенос не создаёт каталог");
+        assert!(
+            !base.join(BRAND_DIR).exists(),
+            "пустой перенос не создаёт каталог"
+        );
     }
 }

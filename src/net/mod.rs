@@ -30,17 +30,17 @@ pub mod windows_connect;
 
 pub use relay::{detach_console, log_fatal, run as run_dns_relay};
 
-#[cfg(any(target_os = "macos", test))]
-use provider::nrpt_domains;
 #[cfg(any(windows, target_os = "macos", test))]
 use provider::NRPT_STUDIO;
 #[cfg(windows)]
 use provider::NRPT_TAG;
+#[cfg(any(target_os = "macos", test))]
+use provider::nrpt_domains;
 use provider::{NRPT_AGENT, PRIMARY_CLOUD_CODE, SUBSTITUTION_CANARIES};
 use relay::{LISTEN_IP, LISTEN_PORT};
+use routes::RoutePolicy;
 #[cfg(windows)]
 use routes::remove_static_routes;
-use routes::RoutePolicy;
 use std::thread;
 use std::time::Duration;
 
@@ -174,9 +174,11 @@ mod tests {
         let plan = inventory.plan(&desired);
         assert_eq!(plan.rules, desired);
         assert!(plan.rules.iter().all(|(_, servers)| servers == LISTEN_IP));
-        assert!(compatibility_coverage(&plan, &[], false)
-            .agent_hosts
-            .is_empty());
+        assert!(
+            compatibility_coverage(&plan, &[], false)
+                .agent_hosts
+                .is_empty()
+        );
 
         let desired = assemble_dns_rules(&agent_rules, &[], &[], false, false);
         let plan = inventory.plan(&desired);
@@ -328,18 +330,24 @@ mod tests {
         let coverage = compatibility_coverage(&plan, &[], false);
         assert_eq!(coverage.agent_hosts, ["daily-cloudcode-pa.googleapis.com"]);
         assert!(!coverage.browser_rules_effective);
-        assert!(coverage
-            .notes
-            .iter()
-            .any(|note| note.contains("Existing DNS") && note.contains("192.0.2.53")));
-        assert!(coverage
-            .notes
-            .iter()
-            .any(|note| note.contains("не подтверждён")));
-        assert!(coverage
-            .notes
-            .iter()
-            .all(|note| !note.contains("unrelated.test")));
+        assert!(
+            coverage
+                .notes
+                .iter()
+                .any(|note| note.contains("Existing DNS") && note.contains("192.0.2.53"))
+        );
+        assert!(
+            coverage
+                .notes
+                .iter()
+                .any(|note| note.contains("не подтверждён"))
+        );
+        assert!(
+            coverage
+                .notes
+                .iter()
+                .all(|note| !note.contains("unrelated.test"))
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use super::patcher::{plan_js_mode, Mode, Plan};
+use super::patcher::{Mode, Plan, plan_js_mode};
 use serde_json::Value;
 use std::{
     borrow::Cow,

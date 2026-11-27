@@ -10,8 +10,8 @@
 //! так же, как для гейтов региона.
 use crate::core::detector::{FoundTarget, TargetKind};
 use crate::core::patcher::{
-    ensure_file_closed, ensure_not_symlink, operation_guard, patch_target, prepare_for_write,
-    region_gate_is_patched, PatchOutcome, Plan,
+    PatchOutcome, Plan, ensure_file_closed, ensure_not_symlink, operation_guard, patch_target,
+    prepare_for_write, region_gate_is_patched,
 };
 use object::{Object, ObjectSection, SectionKind};
 use std::fs;
@@ -135,7 +135,8 @@ fn dedicated_tools(data: &[u8]) -> Vec<&'static str> {
         .filter(|tool| {
             let declared = format!("allowed_tools: \"{tool}\"");
             let quoted = format!("\"{tool}\"");
-            find(data, declared.as_bytes(), 0).is_some() || find(data, quoted.as_bytes(), 0).is_some()
+            find(data, declared.as_bytes(), 0).is_some()
+                || find(data, quoted.as_bytes(), 0).is_some()
         })
         .collect()
 }
@@ -284,10 +285,7 @@ fn locate(bytes: &[u8], patch: &PromptPatch) -> (Vec<(usize, usize)>, usize) {
 /// влезла даже короткая форма: они остаются нетронутыми, а не обрезаются.
 /// План по явным диапазонам. `selected == None` — все известные участки;
 /// иначе только перечисленные (экран выбора точечных патчей).
-pub(crate) fn plan_in<'a>(
-    data: &'a [u8],
-    ranges: &[(usize, usize)],
-) -> Result<Plan<'a>, String> {
+pub(crate) fn plan_in<'a>(data: &'a [u8], ranges: &[(usize, usize)]) -> Result<Plan<'a>, String> {
     plan_with(data, ranges, None)
 }
 
@@ -357,7 +355,10 @@ fn plan_with<'a>(
     }
     let mut profile = match selected {
         None => PROFILE.to_string(),
-        Some(set) => format!("{PROFILE}:{}", set.iter().copied().collect::<Vec<_>>().join("+")),
+        Some(set) => format!(
+            "{PROFILE}:{}",
+            set.iter().copied().collect::<Vec<_>>().join("+")
+        ),
     };
     if skipped > 0 {
         profile.push_str(&format!("+{skipped}skipped"));
@@ -574,7 +575,7 @@ pub fn restore_target(target: &FoundTarget) -> Result<PatchOutcome, String> {
     match state_for_data(&before) {
         HarnessState::Off => return Ok(PatchOutcome::AlreadyStock),
         HarnessState::Unknown if !crate::system::journal::has_record(&target.path) => {
-            return Err("Pi-режим: ни участков, ни журнала нет; файл не изменён".into())
+            return Err("Pi-режим: ни участков, ни журнала нет; файл не изменён".into());
         }
         _ => {}
     }
@@ -591,8 +592,8 @@ pub fn restore_target(target: &FoundTarget) -> Result<PatchOutcome, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use crate::core::harness::fixture::*;
+    use std::path::PathBuf;
     #[test]
     fn markers_are_prefixes_of_every_replacement_variant() {
         let tools = ["view_file", "grep_search", "list_dir"];
@@ -646,7 +647,10 @@ mod tests {
     fn padding_is_spaces_and_replacement_stays_inside_its_span() {
         let data = harness_text(None);
         let plan = plan_in(&data, &whole(&data)).unwrap();
-        assert!(!plan.data.contains(&0u8), "NUL в заменённых данных недопустим");
+        assert!(
+            !plan.data.contains(&0u8),
+            "NUL в заменённых данных недопустим"
+        );
         let bash = patch_named("bash_prohibition");
         let (spans, _) = locate(&data, bash);
         let (start, end) = spans[0];
@@ -663,9 +667,11 @@ mod tests {
         let replacement_len = replacement_for(bash, &dedicated_tools(&data), end - start)
             .unwrap()
             .len();
-        assert!(plan.data[start + replacement_len..end]
-            .iter()
-            .all(|b| *b == b' '));
+        assert!(
+            plan.data[start + replacement_len..end]
+                .iter()
+                .all(|b| *b == b' ')
+        );
     }
 
     #[test]
@@ -742,12 +748,18 @@ mod tests {
         let data = b"nothing relevant here".to_vec();
         let plan = plan_in(&data, &whole(&data)).expect("план без участков");
         assert_eq!((plan.changes, plan.existing), (0, 0));
-        assert_eq!(state_for_data(&fixture::build_elf(&data, &data)), HarnessState::Unknown);
+        assert_eq!(
+            state_for_data(&fixture::build_elf(&data, &data)),
+            HarnessState::Unknown
+        );
         assert_eq!(
             report_for_data(&fixture::build_elf(&data, &data)),
             (HarnessState::Unknown, 0, 0)
         );
-        assert_eq!(report_for_path(&PathBuf::from("/definitely/not/here")), None);
+        assert_eq!(
+            report_for_path(&PathBuf::from("/definitely/not/here")),
+            None
+        );
     }
 
     #[test]
@@ -758,10 +770,7 @@ mod tests {
         assert_eq!(plan.changes, PATCHES.len());
         assert_eq!(state_for_data(&elf), HarnessState::Off);
         assert_eq!(state_for_data(&plan.data), HarnessState::On);
-        assert_eq!(
-            report_for_data(&elf),
-            (HarnessState::Off, PATCHES.len(), 0)
-        );
+        assert_eq!(report_for_data(&elf), (HarnessState::Off, PATCHES.len(), 0));
         assert_eq!(
             report_for_data(&plan.data),
             (HarnessState::On, 0, PATCHES.len())
@@ -818,8 +827,15 @@ mod tests {
             "есть участки, куда не влезла даже короткая форма: {}",
             first.profile
         );
-        let changed = stock.iter().zip(first.data.iter()).filter(|(a, b)| a != b).count();
-        assert!(changed > 0 && changed <= stock.len() / 1000, "изменено {changed} байт");
+        let changed = stock
+            .iter()
+            .zip(first.data.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            changed > 0 && changed <= stock.len() / 1000,
+            "изменено {changed} байт"
+        );
         assert_eq!(state_for_data(&stock), HarnessState::Off);
         assert_eq!(state_for_data(&first.data), HarnessState::On);
         let second = plan(&first.data).expect("повторный план реальной сборки");
@@ -869,14 +885,17 @@ mod tests {
             name: "main.js".into(),
         };
         assert_eq!(apply_target(&target).unwrap(), PatchOutcome::NotApplicable);
-        assert_eq!(restore_target(&target).unwrap(), PatchOutcome::NotApplicable);
+        assert_eq!(
+            restore_target(&target).unwrap(),
+            PatchOutcome::NotApplicable
+        );
         assert_eq!(fs::read(&path).unwrap(), original);
     }
 }
 /// Синтетические сборки: тексты обвязки в .rodata и гейт региона в .text.
 #[cfg(test)]
 pub(crate) mod fixture {
-    use super::{PromptPatch, PATCHES};
+    use super::{PATCHES, PromptPatch};
     pub(crate) const LEN_TOOL_PARANOIA: usize = 1108;
     pub(crate) const LEN_BASH: usize = 233;
     pub(crate) const LEN_EDIT: usize = 96;
@@ -978,9 +997,9 @@ pub(crate) mod fixture {
 
     /// Байты гейта региона x64, подходящие под regex профиля core-x64-v1.
     pub(crate) fn region_gate_x64() -> Vec<u8> {
-        vec![0x80, 0x78, 0x08, 0x00, 0x74, 0x0F, 0x48, 0x8B, 0x4C, 0x24, 0x20, 0x48, 0x89, 0xC3, 0x60]
+        vec![
+            0x80, 0x78, 0x08, 0x00, 0x74, 0x0F, 0x48, 0x8B, 0x4C, 0x24, 0x20, 0x48, 0x89, 0xC3,
+            0x60,
+        ]
     }
 }
-
-
-

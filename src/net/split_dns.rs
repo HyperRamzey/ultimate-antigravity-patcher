@@ -8,7 +8,10 @@ pub fn preflight(directory: &Path, domains: &[&str]) -> Result<(), String> {
         let path = directory.join(domain.trim_start_matches('.'));
         match fs::metadata(&path) {
             Ok(_) if !crate::system::journal::verify_recorded_file(&path)? => {
-                return Err(format!("Уже существует DNS-настройка {}. Файл сохранён; устраните конфликт перед включением обхода.", path.display()));
+                return Err(format!(
+                    "Уже существует DNS-настройка {}. Файл сохранён; устраните конфликт перед включением обхода.",
+                    path.display()
+                ));
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -180,9 +183,11 @@ mod tests {
         apply(dir.path(), &rules).unwrap();
         preflight(dir.path(), &domains).unwrap();
         apply(dir.path(), &rules).unwrap();
-        assert!(fs::read_to_string(dir.path().join("example.test"))
-            .unwrap()
-            .contains("domain example.test"));
+        assert!(
+            fs::read_to_string(dir.path().join("example.test"))
+                .unwrap()
+                .contains("domain example.test")
+        );
         assert!(remove(dir.path(), &domains).is_empty());
         assert!(!dir.path().join("example.test").exists());
         assert!(remove(dir.path(), &domains).is_empty());
@@ -198,14 +203,16 @@ mod tests {
     #[test]
     fn conflicting_duplicate_domains_fail_before_writing() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(apply(
-            dir.path(),
-            &[
-                ("example.test".into(), "127.0.0.53".into()),
-                (".example.test".into(), "192.0.2.1".into())
-            ]
-        )
-        .is_err());
+        assert!(
+            apply(
+                dir.path(),
+                &[
+                    ("example.test".into(), "127.0.0.53".into()),
+                    (".example.test".into(), "192.0.2.1".into())
+                ]
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
     #[cfg(unix)]

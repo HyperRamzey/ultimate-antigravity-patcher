@@ -607,9 +607,11 @@ mod mac_lock_tests {
         ));
         #[cfg(target_os = "linux")]
         {
-            assert!(super::parse_lsof(Some(1), "", warnings, &paths)
-                .unwrap()
-                .is_empty());
+            assert!(
+                super::parse_lsof(Some(1), "", warnings, &paths)
+                    .unwrap()
+                    .is_empty()
+            );
             assert_eq!(
                 super::parse_lsof(Some(0), "p123\ncagy\n", warnings, &paths).unwrap(),
                 ["agy (PID 123)"]
@@ -632,8 +634,7 @@ mod mac_lock_tests {
         let paths = [target.path().to_path_buf()];
         let local = "lsof: WARNING: can't stat() fuse.portal file system /run/user/1000/doc\n\
                      Output information may be incomplete.";
-        let wslg =
-            "lsof: WARNING: can't stat() fuse.portal file system /mnt/wslg/run/user/1000/doc\n\
+        let wslg = "lsof: WARNING: can't stat() fuse.portal file system /mnt/wslg/run/user/1000/doc\n\
                     Output information may be incomplete.";
         let warnings = format!("{local}\n{wslg}");
         let error = format!("{warnings}\nlsof: permission denied");
@@ -656,9 +657,11 @@ mod mac_lock_tests {
 
         #[cfg(target_os = "linux")]
         {
-            assert!(super::parse_lsof(Some(1), "", &warnings, &paths)
-                .unwrap()
-                .is_empty());
+            assert!(
+                super::parse_lsof(Some(1), "", &warnings, &paths)
+                    .unwrap()
+                    .is_empty()
+            );
             let busy = wait_for_holders_to_exit(
                 || super::parse_lsof(Some(1), "p123\ncagy\n", &warnings, &paths),
                 Duration::ZERO,
@@ -866,10 +869,12 @@ class P { static void Main(string[] args) { File.WriteAllText(args[0], "ready");
     #[test]
     fn automatic_close_refuses_unrelated_process_without_stopping_it() {
         assert!(super::close_application(&[std::env::current_exe().unwrap()]).is_err());
-        assert!(super::holders(&[std::env::current_exe().unwrap()])
-            .unwrap()
-            .iter()
-            .any(|s| s.contains(&format!("PID {}", std::process::id()))));
+        assert!(
+            super::holders(&[std::env::current_exe().unwrap()])
+                .unwrap()
+                .iter()
+                .any(|s| s.contains(&format!("PID {}", std::process::id())))
+        );
     }
     #[test]
     fn shutdown_scope_excludes_other_editors_and_similar_directories() {
@@ -899,8 +904,9 @@ class P { static void Main(string[] args) { File.WriteAllText(args[0], "ready");
     #[test]
     fn identifies_running_executable_without_terminating_it() {
         let list = super::holders(&[std::env::current_exe().unwrap()]).unwrap();
-        assert!(list
-            .iter()
-            .any(|s| s.contains(&format!("PID {}", std::process::id()))));
+        assert!(
+            list.iter()
+                .any(|s| s.contains(&format!("PID {}", std::process::id())))
+        );
     }
 }

@@ -438,7 +438,11 @@ fn handle(mut stream: TcpStream, port: u16, dial: &Dial<'_>) -> io::Result<()> {
     match request {
         Some(Request::Pac) => {
             let script = pac(port);
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{script}", script.len())
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{script}",
+                script.len()
+            )
         }
         Some(Request::Connect(host)) => match dial(&host) {
             Ok(upstream) => {

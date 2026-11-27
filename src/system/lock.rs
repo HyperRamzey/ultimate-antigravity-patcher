@@ -51,8 +51,8 @@ pub fn check_single_instance() -> bool {
         let lock_path = "/tmp/ultimate_antigravity_patcher.lock";
         // Прежний замок тоже проверяется: запуск старой версии рядом с новой
         // означал бы две попытки перестроить DNS и файлы одновременно.
-        if std::fs::File::open(LEGACY_LOCK_PATH).is_ok_and(|legacy| {
-            unsafe { libc::flock(legacy.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 }
+        if std::fs::File::open(LEGACY_LOCK_PATH).is_ok_and(|legacy| unsafe {
+            libc::flock(legacy.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0
         }) {
             return false;
         }

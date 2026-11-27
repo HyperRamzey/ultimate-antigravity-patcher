@@ -167,7 +167,8 @@ pub fn path() -> PathBuf {
 pub fn ensure_directory() -> Result<(), String> {
     let dir = directory();
     // Первая запись осваивает новый каталог: старое состояние переносится в него.
-    if user_root().parent()
+    if user_root()
+        .parent()
         .map(|parent| dir.starts_with(parent))
         .unwrap_or(false)
     {
@@ -645,13 +646,12 @@ mod tests {
         let mut empty = Vec::new();
         upgrade_log_roots(&mut empty, &stock, &cli);
         assert!(empty.is_empty(), "an explicitly empty list stays empty");
-        assert!(Config::default()
-            .log_roots
-            .iter()
-            .any(|root| root.ends_with("log")
+        assert!(Config::default().log_roots.iter().any(|root| {
+            root.ends_with("log")
                 && root
                     .parent()
-                    .is_some_and(|p| p.ends_with("antigravity-cli"))));
+                    .is_some_and(|p| p.ends_with("antigravity-cli"))
+        }));
     }
 
     #[test]

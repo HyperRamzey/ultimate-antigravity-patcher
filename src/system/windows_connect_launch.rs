@@ -24,7 +24,7 @@ pub enum DesktopLaunch {
 /// A token elevated through a UAC prompt reports `TokenElevationTypeFull`.
 fn unfiltered_admin_session() -> bool {
     use windows_sys::Win32::Security::{
-        GetTokenInformation, TokenElevationType, TokenElevationTypeDefault, TOKEN_QUERY,
+        GetTokenInformation, TOKEN_QUERY, TokenElevationType, TokenElevationTypeDefault,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -140,7 +140,7 @@ fn launch_in_session(kind: &str, installed: bool) -> Result<DesktopLaunch, Strin
         match fs::read_to_string(&receipt) {
             Ok(result) if result == "ready\n" => return Ok(DesktopLaunch::Started),
             Ok(result) if result == "already-running\n" => {
-                return Ok(DesktopLaunch::AlreadyRunning)
+                return Ok(DesktopLaunch::AlreadyRunning);
             }
             Ok(result) if result.starts_with("elevated: ") => {
                 return Ok(DesktopLaunch::ElevatedSession(

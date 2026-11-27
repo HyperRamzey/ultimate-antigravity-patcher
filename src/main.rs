@@ -82,7 +82,10 @@ fn main() {
         return;
     }
     if matches!(command, "-V" | "--version" | "version") {
-        println!("ultimate-antigravity-patcher v{}", env!("CARGO_PKG_VERSION"));
+        println!(
+            "ultimate-antigravity-patcher v{}",
+            env!("CARGO_PKG_VERSION")
+        );
         return;
     }
     if command.is_empty() && args.len() > 1 {

@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io::Read,
     net::{IpAddr, SocketAddr, UdpSocket},
-    sync::{mpsc, Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
 };
 
@@ -738,16 +738,18 @@ mod tests {
     #[test]
     fn stalled_attempts_share_one_caller_deadline() {
         let started = Instant::now();
-        assert!(race_exchanges(
-            &provider(true),
-            Duration::from_millis(80),
-            Duration::from_millis(10),
-            |_, _| {
-                std::thread::sleep(Duration::from_millis(400));
-                Err("too late".into())
-            },
-        )
-        .is_err());
+        assert!(
+            race_exchanges(
+                &provider(true),
+                Duration::from_millis(80),
+                Duration::from_millis(10),
+                |_, _| {
+                    std::thread::sleep(Duration::from_millis(400));
+                    Err("too late".into())
+                },
+            )
+            .is_err()
+        );
         assert!(started.elapsed() < Duration::from_millis(250));
     }
 

@@ -231,21 +231,25 @@ mod tests {
         std::fs::write(&context, b"{\"directory\":\"x\"}").unwrap();
         lookup();
         assert_eq!(loads.get(), 4);
-        assert!(cached_snapshot(
-            &cache,
-            &context,
-            || config_path.clone(),
-            || Err("bad".into())
-        )
-        .is_ok());
+        assert!(
+            cached_snapshot(
+                &cache,
+                &context,
+                || config_path.clone(),
+                || Err("bad".into())
+            )
+            .is_ok()
+        );
         std::fs::remove_file(&config_path).unwrap();
-        assert!(cached_snapshot(
-            &cache,
-            &context,
-            || config_path.clone(),
-            || Err("bad".into())
-        )
-        .is_err());
+        assert!(
+            cached_snapshot(
+                &cache,
+                &context,
+                || config_path.clone(),
+                || Err("bad".into())
+            )
+            .is_err()
+        );
         assert_eq!(loads.get(), 4);
     }
     #[test]
@@ -302,9 +306,11 @@ mod tests {
         config.doh[0].bootstrap = vec![addr.ip()];
         let pool = from_config(&config).unwrap();
         assert_eq!(pool.len(), 1);
-        assert!(pool[0]
-            .query(&client::build_query("example.test", 3), 0)
-            .is_none());
+        assert!(
+            pool[0]
+                .query(&client::build_query("example.test", 3), 0)
+                .is_none()
+        );
         worker.join().unwrap();
     }
 }

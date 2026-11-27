@@ -89,9 +89,8 @@ fn classify_launchd_query(success: bool, code: Option<i32>, stderr: &str) -> Res
 /// Загружена ли работа launchd с таким именем.
 #[cfg(any(target_os = "macos", test))]
 fn launchd_label_loaded(label: &str) -> Result<bool, String> {
-    let output =
-        crate::system::command::output("launchctl", ["print", &format!("system/{label}")])
-            .map_err(|e| format!("launchctl print: {e}"))?;
+    let output = crate::system::command::output("launchctl", ["print", &format!("system/{label}")])
+        .map_err(|e| format!("launchctl print: {e}"))?;
     classify_launchd_query(
         output.status.success(),
         output.status.code(),
@@ -151,7 +150,9 @@ mod windows_tests {
     fn task_xml_preserves_spaces_unicode_ampersands_and_quotes_in_paths() {
         let path = Path::new(r"D:\Данные & John's Apps\ag_dns.exe");
         let xml = windows_task_xml(path).replace('\'', "''");
-        let script = format!("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $task=[xml]'{xml}'; ConvertTo-Json -Compress -InputObject ([string]$task.Task.Actions.Exec.Command)");
+        let script = format!(
+            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $task=[xml]'{xml}'; ConvertTo-Json -Compress -InputObject ([string]$task.Task.Actions.Exec.Command)"
+        );
         let out = crate::system::powershell::output(&script).unwrap();
         assert!(out.status.success(), "{out:?}");
         let command: String = serde_json::from_slice(&out.stdout).unwrap();
@@ -203,7 +204,11 @@ mod windows_tests {
                 0,
                 Some(true),
             ),
-            ("\"\\UltimateAntigravityPatcher\",\"N/A\",\"Ready\"", 1, None),
+            (
+                "\"\\UltimateAntigravityPatcher\",\"N/A\",\"Ready\"",
+                1,
+                None,
+            ),
         ] {
             let result = registered_response(std::process::Output {
                 status: std::process::ExitStatus::from_raw(code),
@@ -328,7 +333,9 @@ fn registered_response(output: std::process::Output) -> Result<bool, String> {
     // /FO CSV /NH always puts the full task path in the first quoted field.
     // Match the complete root task, including its closing quote and delimiter;
     // localized status/date fields and similarly named tasks are irrelevant.
-    Ok(String::from_utf8_lossy(&output.stdout).lines().any(task_row_matches))
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(task_row_matches))
 }
 
 /// Task Scheduler keeps every registered root task under TaskCache\Tree with
@@ -342,7 +349,7 @@ fn registered_in_task_cache() -> Option<bool> {
 #[cfg(windows)]
 fn root_task_in_cache(name: &str) -> Option<bool> {
     use windows_sys::Win32::System::Registry::{
-        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_ANY, RRF_SUBKEY_WOW6464KEY,
+        HKEY_LOCAL_MACHINE, RRF_RT_ANY, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
     };
     const ERROR_FILE_NOT_FOUND: u32 = 2;
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -454,8 +461,7 @@ fn linux_worker_pids() -> Result<Vec<i32>, String> {
         }
         let active = active_exe();
         if executable.is_ok_and(|path| {
-            path == active
-                || path.to_string_lossy() == format!("{} (deleted)", active.display())
+            path == active || path.to_string_lossy() == format!("{} (deleted)", active.display())
         }) {
             pids.push(pid);
         }
@@ -817,7 +823,7 @@ fn restore_relay_binary(dst: &Path, original: Option<&[u8]>) -> Result<(), Strin
             Err(error) => {
                 return Err(format!(
                     "Не удалось убрать новый бинарник DNS-службы: {error}"
-                ))
+                ));
             }
         },
         _ => {}
@@ -1312,8 +1318,9 @@ fn unload_launchd_label(label: &str) -> Result<(), String> {
     if !launchd_label_loaded(label)? {
         return Ok(());
     }
-    let output = crate::system::command::output("launchctl", ["bootout", &format!("system/{label}")])
-        .map_err(|e| format!("launchctl bootout: {e}"))?;
+    let output =
+        crate::system::command::output("launchctl", ["bootout", &format!("system/{label}")])
+            .map_err(|e| format!("launchctl bootout: {e}"))?;
     if !output.status.success() && launchd_label_loaded(label)? {
         return Err(format!(
             "launchd не снял работу {label}: {}",
@@ -1329,9 +1336,15 @@ mod task_name_tests {
 
     #[test]
     fn both_task_names_are_recognised() {
-        assert!(task_row_matches(r#""\UltimateAntigravityPatcher","N/A","Ready""#));
-        assert!(task_row_matches(r#""\AntigravityBypassRussia","N/A","Ready""#));
-        assert!(task_row_matches(r#""\ultimateantigravitypatcher","N/A","Готово""#));
+        assert!(task_row_matches(
+            r#""\UltimateAntigravityPatcher","N/A","Ready""#
+        ));
+        assert!(task_row_matches(
+            r#""\AntigravityBypassRussia","N/A","Ready""#
+        ));
+        assert!(task_row_matches(
+            r#""\ultimateantigravitypatcher","N/A","Готово""#
+        ));
     }
 
     #[test]

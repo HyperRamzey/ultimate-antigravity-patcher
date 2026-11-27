@@ -1,5 +1,5 @@
-use regex::bytes::Regex as BytesRegex;
 use regex::Regex as StrRegex;
+use regex::bytes::Regex as BytesRegex;
 use std::sync::OnceLock;
 
 pub const MGR_GATE_X64_ORIG_REGEX: &str = r"(?s-u)\x80\x78\x08\x00\x74.\x48\x8b.\x24.\x48\x89.\x60";

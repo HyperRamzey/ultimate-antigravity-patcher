@@ -263,9 +263,7 @@ fn x64_cli_gate2_offsets(data: &[u8]) -> Result<(Vec<usize>, Vec<usize>), String
         let end = start
             .checked_add(usize::try_from(size).map_err(|_| "Некорректная секция")?)
             .ok_or("Переполнение секции")?;
-        let bytes = data
-            .get(start..end)
-            .ok_or("Секция за пределами файла")?;
+        let bytes = data.get(start..end).ok_or("Секция за пределами файла")?;
         for (pattern, sink) in [
             (regex_cli_x64_gate2_orig(), &mut stock),
             (regex_cli_x64_gate2_patched(), &mut patched),
@@ -1060,7 +1058,11 @@ pub(crate) fn ensure_not_symlink(path: &Path) -> Result<(), String> {
 }
 
 /// Signing is done on a temporary copy, before backup metadata and replacement.
-pub(crate) fn prepare_for_write(path: &Path, data: Vec<u8>, kind: TargetKind) -> Result<Vec<u8>, String> {
+pub(crate) fn prepare_for_write(
+    path: &Path,
+    data: Vec<u8>,
+    kind: TargetKind,
+) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "macos")]
     if matches!(kind, TargetKind::LanguageServer | TargetKind::AgyCli) {
         use std::io::Write;
@@ -1253,11 +1255,15 @@ fn patch_target_locked(target: &FoundTarget) -> Result<PatchOutcome, String> {
     let mut before = fs::read(&target.path).map_err(|e| e.to_string())?;
     let (legacy_x64_error, mut p) = match scan(&before, target.kind, Mode::Apply) {
         Scan::LegacyX64V1 => (
-            Some("Обнаружен старый или смешанный патч agy-x64-long-v1, но точный исходный backup не найден; переустановите исходный agy"),
+            Some(
+                "Обнаружен старый или смешанный патч agy-x64-long-v1, но точный исходный backup не найден; переустановите исходный agy",
+            ),
             None,
         ),
         Scan::LegacyX64Diagnostic => (
-            Some("Обнаружен старый патч диагностической функции agy x64, но точный исходный backup не найден; переустановите исходный agy"),
+            Some(
+                "Обнаружен старый патч диагностической функции agy x64, но точный исходный backup не найден; переустановите исходный agy",
+            ),
             None,
         ),
         Scan::Plan(planned) => {
@@ -1557,8 +1563,10 @@ mod tests {
     }
     /// Второй гейт доступности: `test %rcx` / `je` / `cmpb $0,0x8(%rcx)` / `jne`,
     /// где оба перехода ведут в один здоровый адрес (base + 0x40).
-    const CLI2: &[u8] = b"\x48\x85\xc9\x0f\x84\x37\x00\x00\x00\x80\x79\x08\x00\x0f\x85\x2d\x00\x00\x00";
-    const CLI1: &[u8] = b"\x48\x85\xc0\x0f\x84\x0a\x00\x00\x00\x80\x78\x08\x00\x0f\x85\x00\x00\x00\x00";
+    const CLI2: &[u8] =
+        b"\x48\x85\xc9\x0f\x84\x37\x00\x00\x00\x80\x79\x08\x00\x0f\x85\x2d\x00\x00\x00";
+    const CLI1: &[u8] =
+        b"\x48\x85\xc0\x0f\x84\x0a\x00\x00\x00\x80\x78\x08\x00\x0f\x85\x00\x00\x00\x00";
 
     #[test]
     fn x64_eligibility_gate_is_patched_beside_the_first_gate() {
@@ -1576,7 +1584,10 @@ mod tests {
         assert_eq!((again.changes, again.existing), (0, 2));
         assert_eq!(again.data, p.data);
         assert_eq!(again.profile, "agy-x64-elig-v4");
-        assert_eq!(state_for_data(&p.data, TargetKind::AgyCli), BinaryState::Patched);
+        assert_eq!(
+            state_for_data(&p.data, TargetKind::AgyCli),
+            BinaryState::Patched
+        );
     }
 
     #[test]
@@ -1667,7 +1678,8 @@ mod tests {
             .windows(CLI2.len())
             .position(|w| w[..5] == CLI2[..5] && w[9..13] == *b"\x90\x90\x90\x90")
             .expect("второй гейт пропатчен в эталоне");
-        partial[at + CLI_GATE2_X64_FIX_AT..at + CLI_GATE2_X64_FIX_AT + 4].copy_from_slice(b"\x80\x79\x08\x00");
+        partial[at + CLI_GATE2_X64_FIX_AT..at + CLI_GATE2_X64_FIX_AT + 4]
+            .copy_from_slice(b"\x80\x79\x08\x00");
         assert_eq!(harness::state_for_data(&partial), HarnessState::On);
 
         let dir = tempfile::tempdir().unwrap();
@@ -1693,7 +1705,10 @@ mod tests {
             HarnessState::On,
             "пересборка гейтов стёрла Pi-режим"
         );
-        assert_eq!(state_for_data(&after, TargetKind::AgyCli), BinaryState::Patched);
+        assert_eq!(
+            state_for_data(&after, TargetKind::AgyCli),
+            BinaryState::Patched
+        );
         assert!(matches!(
             patch_target(&target).unwrap(),
             PatchOutcome::AlreadyPatched
@@ -1743,10 +1758,12 @@ mod tests {
         };
         assert!(patch_target(&target).is_err());
         assert!(restore_target(&target).is_err());
-        assert!(fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(fs::read(&real).unwrap(), original);
     }
     #[test]
@@ -2582,9 +2599,11 @@ mod tests {
             if let Some(bytes) = backup {
                 fs::write(target.path.with_extension("bak"), bytes).unwrap();
             }
-            assert!(patch_target(&target)
-                .unwrap_err()
-                .contains("точный исходный backup"));
+            assert!(
+                patch_target(&target)
+                    .unwrap_err()
+                    .contains("точный исходный backup")
+            );
             assert_eq!(fs::read(&target.path).unwrap(), legacy);
             assert!(!journal::has_record(&target.path));
         }
@@ -2726,11 +2745,13 @@ mod tests {
         assert_eq!((p.changes, p.existing), (1, 0));
         assert_eq!(&p.data[1024..], &original[1024..]); // Identical marker in data is untouched.
         assert!(plan_binary(&pe_fixture(code, 0xaa64), TargetKind::LanguageServer).is_err());
-        assert!(plan_binary(
-            &pe_fixture(&[code.as_slice(), code.as_slice()].concat(), 0x8664),
-            TargetKind::LanguageServer
-        )
-        .is_err());
+        assert!(
+            plan_binary(
+                &pe_fixture(&[code.as_slice(), code.as_slice()].concat(), 0x8664),
+                TargetKind::LanguageServer
+            )
+            .is_err()
+        );
         // Synthetic PE can be used for planner tests on every platform. A JS
         // target exercises filesystem transactions without invoking macOS signing.
         let dir = tempfile::tempdir().unwrap();
@@ -2753,16 +2774,18 @@ mod tests {
         assert!(regex_cli_x64_long_orig().is_match(bytes));
         let mut duplicate: Cow<[u8]> = Cow::Owned([bytes.as_slice(), bytes.as_slice()].concat());
         let whole = 0..duplicate.len();
-        assert!(apply_pattern(
-            &mut duplicate,
-            whole.clone(),
-            regex_cli_x64_long_orig(),
-            regex_cli_x64_long_patched(),
-            CLI_GATE_X64_LONG_FIX,
-            CLI_GATE_X64_LONG_FIX_AT,
-            1
-        )
-        .is_err());
+        assert!(
+            apply_pattern(
+                &mut duplicate,
+                whole.clone(),
+                regex_cli_x64_long_orig(),
+                regex_cli_x64_long_patched(),
+                CLI_GATE_X64_LONG_FIX,
+                CLI_GATE_X64_LONG_FIX_AT,
+                1
+            )
+            .is_err()
+        );
         let (changes, existing) = apply_pattern(
             &mut duplicate,
             whole,
@@ -2791,11 +2814,13 @@ mod tests {
     }
     #[test]
     fn raw_bytes_and_generic_cli_gate_do_not_authorize_a_binary_patch() {
-        assert!(plan_binary(
-            b"\x48\x85\xc0\x74\x0a\x48\x8b ineligible",
-            TargetKind::AgyCli
-        )
-        .is_err());
+        assert!(
+            plan_binary(
+                b"\x48\x85\xc0\x74\x0a\x48\x8b ineligible",
+                TargetKind::AgyCli
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -2867,11 +2892,13 @@ mod tests {
             name: "absent".into(),
         };
         assert_eq!(check_target_state(&missing), BinaryState::Unknown);
-        assert!(STATES
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_none_or(|cache| !cache.contains_key(&(missing.path.clone(), missing.kind))));
+        assert!(
+            STATES
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_none_or(|cache| !cache.contains_key(&(missing.path.clone(), missing.kind)))
+        );
     }
 
     #[cfg(windows)]

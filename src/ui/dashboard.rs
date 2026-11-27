@@ -1,6 +1,6 @@
 use crate::core::detector::get_quick_status;
 use crate::core::patcher::BinaryState;
-use crate::ui::style::{self, paint, Tone};
+use crate::ui::style::{self, Tone, paint};
 
 /// One status: what it means and what it says.
 type Status = (Tone, &'static str);
@@ -148,8 +148,16 @@ mod tests {
         use crate::core::harness::HarnessState as Hs;
         assert!(pi_mode_display(Some(Hs::On)).1.contains("Включён"));
         assert!(pi_mode_display(Some(Hs::Off)).1.contains("Выключен"));
-        assert!(pi_mode_display(Some(Hs::PartlyOn)).1.contains("Частично включён"));
-        assert!(pi_mode_display(Some(Hs::Unknown)).1.contains("Нужна проверка"));
+        assert!(
+            pi_mode_display(Some(Hs::PartlyOn))
+                .1
+                .contains("Частично включён")
+        );
+        assert!(
+            pi_mode_display(Some(Hs::Unknown))
+                .1
+                .contains("Нужна проверка")
+        );
         assert!(pi_mode_display(None).1.contains("Не найдено"));
     }
 

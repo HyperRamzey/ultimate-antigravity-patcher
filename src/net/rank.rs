@@ -255,8 +255,7 @@ pub(super) fn discover_agent(
                 "повторно ищем адреса: {}",
                 super::server_label(host)
             )));
-            let (known, current): (Vec<_>, Vec<_>) =
-                tried.remove(host).unwrap_or_default();
+            let (known, current): (Vec<_>, Vec<_>) = tried.remove(host).unwrap_or_default();
             let fresh: Vec<_> = resolvers::candidate_addrs(host, if_index)
                 .unwrap_or_default()
                 .into_iter()
@@ -327,8 +326,7 @@ fn providers_silent_error(any_answered: bool, failures: &[HostFailure]) -> Resul
     Err(DOH_UNREACHABLE.into())
 }
 
-pub(crate) const DOH_UNREACHABLE: &str =
-    "Ни один DNS-провайдер обхода (DoH) не ответил из этой сети, поэтому адреса серверов Google получить не удалось";
+pub(crate) const DOH_UNREACHABLE: &str = "Ни один DNS-провайдер обхода (DoH) не ответил из этой сети, поэтому адреса серверов Google получить не удалось";
 
 const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -829,9 +827,10 @@ mod tests {
     fn geohide_proxy_seeds_follow_its_doh_endpoint_independently_of_udp() {
         let mut config = super::super::config::Config::default();
         let pool = resolver_pool::from_config(&config).unwrap();
-        assert!(pool
-            .iter()
-            .all(|provider| provider.udp_addresses().is_empty()));
+        assert!(
+            pool.iter()
+                .all(|provider| provider.udp_addresses().is_empty())
+        );
         let seeds = geohide_proxy_seeds(&pool);
         assert!(seeds.contains(&"5.175.161.3"));
         assert!(seeds.contains(&"5.175.161.40"));

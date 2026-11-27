@@ -48,7 +48,9 @@ fn command(
 
 #[cfg(windows)]
 fn powershell(script: &str) -> Result<Value, &'static str> {
-    let script = format!("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; {script}");
+    let script = format!(
+        "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; {script}"
+    );
     let text = command(
         system::powershell::executable().map_err(|_| "command_unavailable")?,
         &["-NoProfile", "-NonInteractive", "-Command", &script],
@@ -358,7 +360,7 @@ pub(super) fn os_version() -> Value {
 #[cfg(windows)]
 fn windows_version() -> Result<(u64, u64, u64, u64), String> {
     use windows_sys::Win32::System::Registry::{
-        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
     };
     const ERROR_FILE_NOT_FOUND: u32 = 2;
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -452,7 +454,9 @@ mod tests {
             2
         );
         assert_eq!(result["routes"].as_array().unwrap().len(), 1);
-        let mac = mac_dns("resolver #1\n domain   : SECRET.corp\n nameserver[0] : 10.0.0.1\nresolver #2\n domain   : cloudcode-pa.googleapis.com\n nameserver[0] : 127.0.0.1\n port     : 53\n search domain[0] : SECRET.corp");
+        let mac = mac_dns(
+            "resolver #1\n domain   : SECRET.corp\n nameserver[0] : 10.0.0.1\nresolver #2\n domain   : cloudcode-pa.googleapis.com\n nameserver[0] : 127.0.0.1\n port     : 53\n search domain[0] : SECRET.corp",
+        );
         assert!(!mac.to_string().contains("SECRET"));
         assert_eq!(mac.as_array().unwrap().len(), 1);
         assert_eq!(mac[0]["namespace"], "cloudcode-pa.googleapis.com");

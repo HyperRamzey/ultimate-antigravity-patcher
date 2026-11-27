@@ -284,14 +284,16 @@ mod tests {
         assert!(protected_ancestors(&processes, 10, |_| Ok(10)).is_err());
         let protected = protected_ancestors(&processes, 10, |_| Ok(1)).unwrap();
         let mut shutdown = Shutdown::default();
-        assert!(shutdown
-            .actions(
-                &[process(5402, 1, "/ide")],
-                &protected,
-                Duration::ZERO,
-                Duration::from_secs(3),
-            )
-            .is_err());
+        assert!(
+            shutdown
+                .actions(
+                    &[process(5402, 1, "/ide")],
+                    &protected,
+                    Duration::ZERO,
+                    Duration::from_secs(3),
+                )
+                .is_err()
+        );
         assert!(shutdown.requested.is_empty());
     }
 
@@ -310,14 +312,16 @@ mod tests {
         assert!(error.contains("отдельном приложении Terminal"), "{error}");
         assert!(shutdown.requested.is_empty());
         for pid in [0, 1] {
-            assert!(shutdown
-                .actions(
-                    &[process(pid, 0, "/ide")],
-                    &HashSet::new(),
-                    Duration::ZERO,
-                    Duration::from_secs(3)
-                )
-                .is_err());
+            assert!(
+                shutdown
+                    .actions(
+                        &[process(pid, 0, "/ide")],
+                        &HashSet::new(),
+                        Duration::ZERO,
+                        Duration::from_secs(3)
+                    )
+                    .is_err()
+            );
         }
     }
 
@@ -334,10 +338,12 @@ mod tests {
                 .unwrap(),
             vec![(first.clone(), Signal::Terminate)]
         );
-        assert!(shutdown
-            .actions(&[first.clone()], &protected, Duration::from_secs(2), grace)
-            .unwrap()
-            .is_empty());
+        assert!(
+            shutdown
+                .actions(&[first.clone()], &protected, Duration::from_secs(2), grace)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             shutdown
                 .actions(
@@ -352,15 +358,17 @@ mod tests {
                 (late_helper.clone(), Signal::Terminate)
             ]
         );
-        assert!(shutdown
-            .actions(
-                &[first, late_helper.clone()],
-                &protected,
-                Duration::from_secs(4),
-                grace
-            )
-            .unwrap()
-            .is_empty());
+        assert!(
+            shutdown
+                .actions(
+                    &[first, late_helper.clone()],
+                    &protected,
+                    Duration::from_secs(4),
+                    grace
+                )
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             shutdown
                 .actions(
@@ -651,7 +659,10 @@ mod native {
                 }
                 remaining.sort();
                 remaining.dedup();
-                return Err(format!("Antigravity не освободила файлы: {}. Завершите указанные процессы вручную и повторите операцию.", remaining.join("; ")));
+                return Err(format!(
+                    "Antigravity не освободила файлы: {}. Завершите указанные процессы вручную и повторите операцию.",
+                    remaining.join("; ")
+                ));
             }
             for (process, signal) in
                 shutdown.actions(&targets, &protected, now, Duration::from_secs(3))?
@@ -787,12 +798,16 @@ mod native {
             assert!(server.0.try_wait().unwrap().is_some());
             assert!(unrelated.0.try_wait().unwrap().is_none());
             assert!(running_applications(&paths).unwrap().is_empty());
-            assert!(crate::system::file_lock::holders(&paths)
-                .unwrap()
-                .is_empty());
-            assert!(running_applications(&[std::env::current_exe().unwrap()])
-                .unwrap()
-                .is_empty());
+            assert!(
+                crate::system::file_lock::holders(&paths)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                running_applications(&[std::env::current_exe().unwrap()])
+                    .unwrap()
+                    .is_empty()
+            );
         }
 
         #[test]
@@ -805,12 +820,14 @@ mod native {
             let mut changed = original.clone();
             changed.started.1 += 1;
             assert!(signal_verified(&changed, Signal::Kill, &HashSet::new()).is_err());
-            assert!(signal_verified(
-                &original,
-                Signal::Kill,
-                &[child.0.id()].into_iter().collect()
-            )
-            .is_err());
+            assert!(
+                signal_verified(
+                    &original,
+                    Signal::Kill,
+                    &[child.0.id()].into_iter().collect()
+                )
+                .is_err()
+            );
             assert!(child.0.try_wait().unwrap().is_none());
             child.0.kill().unwrap();
             child.0.wait().unwrap();

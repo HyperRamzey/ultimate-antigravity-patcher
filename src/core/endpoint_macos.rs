@@ -77,7 +77,7 @@ pub use platform::{apply_if_default, cli_configured, restore};
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{agent_plist, with_block, without_block, AGENT_LABEL, DAILY};
+    use super::{AGENT_LABEL, DAILY, agent_plist, with_block, without_block};
     use crate::core::endpoint_session as session;
     use crate::system::env::expand_env_vars;
     use crate::system::fs_utils::{create_private_directory, robust_write_file};

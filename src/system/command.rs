@@ -47,7 +47,7 @@ pub fn executable(program: &str) -> io::Result<PathBuf> {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Неизвестная системная команда",
-                ))
+                ));
             }
         });
         return match path.metadata() {
@@ -98,7 +98,7 @@ pub fn executable(program: &str) -> io::Result<PathBuf> {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Неизвестная системная команда",
-                ))
+                ));
             }
         };
         for &cand in candidates {

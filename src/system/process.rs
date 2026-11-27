@@ -366,8 +366,8 @@ fn open_for_termination(pid: u32) -> Option<(Handle, u64)> {
     use windows_sys::Win32::{
         Foundation::FILETIME,
         System::Threading::{
-            GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
-            PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE, WaitForSingleObject,
         },
     };
     let raw = unsafe {

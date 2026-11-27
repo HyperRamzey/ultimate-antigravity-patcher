@@ -261,7 +261,7 @@ fn strip_block(text: &[u8]) -> Result<Vec<u8>, String> {
             marker if marker == START_MARK.as_bytes() && !in_block => in_block = true,
             marker if marker == END_MARK.as_bytes() && in_block => in_block = false,
             marker if marker == START_MARK.as_bytes() || marker == END_MARK.as_bytes() => {
-                return Err("Повреждены границы блока hosts; файл сохранён".into())
+                return Err("Повреждены границы блока hosts; файл сохранён".into());
             }
             _ if !in_block => result.extend_from_slice(line),
             _ => {}
@@ -279,10 +279,14 @@ mod tests {
     #[test]
     fn only_unambiguous_owned_agent_entries_can_identify_a_refused_route() {
         let unmanaged = "192.0.2.9 cloudcode-pa.googleapis.com\n";
-        assert!(parse_owned_entries(unmanaged.as_bytes())
-            .unwrap()
-            .is_empty());
-        let text = format!("{unmanaged}{START_MARK}\n192.0.2.1 CLOUDCODE-PA.GOOGLEAPIS.COM # keep\n192.0.2.2 unrelated.test\n{END_MARK}\n");
+        assert!(
+            parse_owned_entries(unmanaged.as_bytes())
+                .unwrap()
+                .is_empty()
+        );
+        let text = format!(
+            "{unmanaged}{START_MARK}\n192.0.2.1 CLOUDCODE-PA.GOOGLEAPIS.COM # keep\n192.0.2.2 unrelated.test\n{END_MARK}\n"
+        );
         assert_eq!(
             parse_owned_entries(text.as_bytes()).unwrap(),
             vec![(
@@ -352,9 +356,11 @@ mod tests {
             [unmanaged.as_slice(), addition.as_slice()].concat()
         );
         remove_entries_at(&path).unwrap();
-        assert!(parse_owned_entries(&fs::read(&path).unwrap())
-            .unwrap()
-            .is_empty());
+        assert!(
+            parse_owned_entries(&fs::read(&path).unwrap())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

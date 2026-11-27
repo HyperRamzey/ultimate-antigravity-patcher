@@ -187,7 +187,12 @@ mod tests {
             port: address.port(),
             authorization: None,
         };
-        let mut stream = connect_tunnel(&proxy, "203.0.113.7:443".parse().unwrap(), Instant::now() + Duration::from_secs(3)).unwrap();
+        let mut stream = connect_tunnel(
+            &proxy,
+            "203.0.113.7:443".parse().unwrap(),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .unwrap();
         let mut answer = [0u8; 4];
         stream.read_exact(&mut answer).unwrap();
         assert_eq!(&answer, b"PONG");
@@ -209,7 +214,12 @@ mod tests {
             port: address.port(),
             authorization: None,
         };
-        let error = connect_tunnel(&proxy, "203.0.113.7:443".parse().unwrap(), Instant::now() + Duration::from_secs(3)).unwrap_err();
+        let error = connect_tunnel(
+            &proxy,
+            "203.0.113.7:443".parse().unwrap(),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .unwrap_err();
         assert!(error.contains("403"), "{error}");
         worker.join().unwrap();
     }
