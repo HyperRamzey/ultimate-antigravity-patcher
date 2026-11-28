@@ -628,24 +628,29 @@ mod tests {
         let host = "cloudcode-pa.googleapis.com";
         let mut p = provider(true);
         p.bootstrap.push("192.0.2.2".parse().unwrap());
-        let (finished, wait) = mpsc::channel();
-        let wait = Mutex::new(wait);
+        let (answered, wait_for_answer) = mpsc::channel();
+        // Start the stalled address's clock from the healthy answer, not from
+        // thread start: a delayed spawn must not let the stalled address win.
+        let wait_for_answer = Mutex::new(wait_for_answer);
         let answer = race_exchanges(
             &p,
             Duration::from_secs(3),
             Duration::from_secs(2),
             move |candidate, _| {
                 if candidate.bootstrap == ["192.0.2.1".parse::<IpAddr>().unwrap()] {
+                    let _ = answered.send(());
                     Ok(a_reply(host, [142, 250, 1, 1]))
                 } else {
-                    // A regression waiting for the whole budget selects this later answer.
-                    let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(1));
+                    // Answer after the healthy one is collected and after the
+                    // answer grace, while still inside the race budget, so a
+                    // regression waiting for the whole budget selects it.
+                    let _ = wait_for_answer.lock().unwrap().recv();
+                    std::thread::sleep(Duration::from_millis(800));
                     Ok(a_reply(host, [203, 0, 113, 9]))
                 }
             },
         )
         .unwrap();
-        let _ = finished.send(());
         assert_eq!(answer, a_reply(host, [142, 250, 1, 1]));
     }
 
