@@ -288,6 +288,13 @@ fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value 
             } else {
                 None
             };
+            let prompt_mode = if inspected && crate::core::harness::is_supported_target(target.kind)
+            {
+                crate::core::promptmode::state_for_path(&target.path)
+                    .map(crate::core::promptmode::state_label)
+            } else {
+                None
+            };
             let mut entry = serde_json::Map::new();
             entry.insert("component".into(), json!(format!("{:?}", target.kind)));
             entry.insert("size_bytes".into(), json!(size));
@@ -297,6 +304,7 @@ fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value 
             );
             entry.insert("patch_state".into(), json!(state));
             entry.insert("pi_mode".into(), json!(pi_mode));
+            entry.insert("prompt_mode".into(), json!(prompt_mode));
             if needs_identity {
                 if let Some(name) = attempt::safe_file_name(&target.path) {
                     entry.insert("file_name".into(), json!(name));

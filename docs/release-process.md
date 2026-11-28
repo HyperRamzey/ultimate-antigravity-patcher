@@ -24,6 +24,16 @@ python tests/verify_macos_bundle.py
 python tests/verify_macos_source_bundle.py
 ```
 
+Если под рукой есть официальные сборки, режимы полного промпта проверяются на
+настоящих бинарниках (якоря шаблонов, обе замены, неизменный размер):
+
+```text
+AGY_REAL_WINDOWS=/path/to/cli_windows_x64.exe \
+AGY_REAL_LINUX=/path/to/agy \
+cargo test --locked --bin ultimate-antigravity-patcher \
+  real_builds_accept_both_modes -- --ignored
+```
+
 Проверки официальных CLI меняют только временные копии. Старые сценарии, которые
 настраивают ОС, не запускаются через общий `cargo test -- --ignored`.
 Для готового executable дополнительно выполняется `tests/verify_release.py`:

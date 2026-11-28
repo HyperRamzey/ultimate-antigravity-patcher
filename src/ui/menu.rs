@@ -1143,9 +1143,11 @@ pub fn handle_patch_selection() -> bool {
     loop {
         clear_screen();
         banner();
-        println!("  ТОЧЕЧНЫЕ ПАТЧИ\n");
+        println!("  ПАТЧИ ПРОМПТА\n");
         println!("  Отмеченное = состояние файлов после применения.");
-        println!("  Снятый пункт возвращается к исходным байтам из backup.\n");
+        println!("  Снятый пункт возвращается к исходным байтам из backup.");
+        println!("  Промпт pi и промпт clawgod заменяют весь поведенческий промпт");
+        println!("  и несовместимы с точечными пунктами.\n");
         for (index, item) in items.iter().enumerate() {
             let state = item.state();
             let mark = if selection_contains(&selection, &item.id) {
@@ -1173,7 +1175,7 @@ pub fn handle_patch_selection() -> bool {
             println!("      \x1b[90m{}\x1b[0m", item.effect);
         }
         println!(
-            "\n  \x1b[92m[a]\x1b[0m включить все   \x1b[91m[n]\x1b[0m снять все   \x1b[96m[s]\x1b[0m применить   \x1b[90m[0]\x1b[0m назад\n"
+            "\n  \x1b[92m[a]\x1b[0m включить все точечные   \x1b[91m[n]\x1b[0m снять все   \x1b[96m[s]\x1b[0m применить   \x1b[90m[0]\x1b[0m назад\n"
         );
         let answer = prompt("Действие: ").trim().to_lowercase();
         match answer.as_str() {
@@ -1206,6 +1208,7 @@ pub fn handle_patch_selection() -> bool {
 fn selection_contains(selection: &patchset::Selection, id: &patchset::ItemId) -> bool {
     match id {
         patchset::ItemId::Region => selection.region,
+        patchset::ItemId::Prompt(mode) => selection.prompt == *mode,
         patchset::ItemId::Pi(name) => selection.pi.contains(name),
         patchset::ItemId::Clawgod(name) => selection.clawgod.contains(name),
     }
@@ -1214,12 +1217,26 @@ fn selection_contains(selection: &patchset::Selection, id: &patchset::ItemId) ->
 fn toggle_selection(selection: &mut patchset::Selection, id: &patchset::ItemId) {
     match id {
         patchset::ItemId::Region => selection.region = !selection.region,
+        patchset::ItemId::Prompt(mode) => {
+            selection.prompt = if selection.prompt == *mode {
+                patchset::PromptMode::Off
+            } else {
+                *mode
+            };
+            // Полная замена промпта и точечные директивы взаимоисключающие.
+            if selection.prompt != patchset::PromptMode::Off {
+                selection.pi.clear();
+                selection.clawgod.clear();
+            }
+        }
         patchset::ItemId::Pi(name) => {
+            selection.prompt = patchset::PromptMode::Off;
             if !selection.pi.remove(name) {
                 selection.pi.insert(name);
             }
         }
         patchset::ItemId::Clawgod(name) => {
+            selection.prompt = patchset::PromptMode::Off;
             if !selection.clawgod.remove(name) {
                 selection.clawgod.insert(name);
             }
@@ -1228,6 +1245,7 @@ fn toggle_selection(selection: &mut patchset::Selection, id: &patchset::ItemId) 
 }
 
 /// Всё, что доступно в установленной версии; недоступные пункты не отмечаются.
+/// Режимы полного промпта взаимоисключающие, поэтому «включить все» их не трогает.
 fn full_selection(items: &[patchset::Item]) -> patchset::Selection {
     let mut selection = patchset::Selection::default();
     for item in items {
@@ -1236,6 +1254,7 @@ fn full_selection(items: &[patchset::Item]) -> patchset::Selection {
         }
         match item.id {
             patchset::ItemId::Region => selection.region = true,
+            patchset::ItemId::Prompt(_) => {}
             patchset::ItemId::Pi(name) => {
                 selection.pi.insert(name);
             }
@@ -1941,7 +1960,7 @@ pub fn run_app() {
         style::menu_item("7", "Сохранить диагностику", Tone::Plain);
         style::menu_item("8", "Включить Pi-режим агента", Tone::Ok);
         style::menu_item("9", "Отключить Pi-режим агента", Tone::Error);
-        style::menu_item("10", "Точечные патчи: выбрать по пунктам", Tone::Accent);
+        style::menu_item("10", "Промпт и патчи: выбрать по пунктам", Tone::Accent);
         println!();
         style::menu_item("0", "Выход", Tone::Plain);
         println!();
@@ -2066,5 +2085,30 @@ mod tests {
             clawgod_names,
             "отключение Pi-режима сняло независимые пункты clawgod"
         );
+    }
+
+    #[test]
+    fn prompt_mode_and_pointwise_items_are_mutually_exclusive() {
+        let mut selection = patchset::Selection {
+            region: true,
+            prompt: patchset::PromptMode::Off,
+            pi: ["tool_paranoia"].into_iter().collect(),
+            clawgod: ["access_control"].into_iter().collect(),
+        };
+        let pi_prompt = patchset::ItemId::Prompt(patchset::PromptMode::Pi);
+        toggle_selection(&mut selection, &pi_prompt);
+        assert_eq!(selection.prompt, patchset::PromptMode::Pi);
+        assert!(selection.pi.is_empty(), "точечные пункты не сняты");
+        assert!(selection.clawgod.is_empty(), "пункты clawgod не сняты");
+        assert!(selection.region, "гейт региона снят вместе с режимом");
+
+        // Включение точечного пункта возвращает исходный промпт.
+        toggle_selection(&mut selection, &patchset::ItemId::Clawgod("access_control"));
+        assert_eq!(selection.prompt, patchset::PromptMode::Off);
+
+        // Повторное нажатие на режим выключает его без побочных эффектов.
+        toggle_selection(&mut selection, &pi_prompt);
+        toggle_selection(&mut selection, &pi_prompt);
+        assert_eq!(selection.prompt, patchset::PromptMode::Off);
     }
 }

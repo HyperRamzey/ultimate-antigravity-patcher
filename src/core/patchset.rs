@@ -6,10 +6,12 @@
 //! патча возвращает ровно исходные байты этого участка. Перед записью
 //! проверяется, что все отличия текущего файла от эталона объясняются известными
 //! патчами: правки третьего рода не затираются.
+pub use crate::core::promptmode::PromptMode;
 use crate::core::{
     clawgod,
     detector::{FoundTarget, TargetKind},
     harness, patcher,
+    promptmode::{self, PromptState},
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -20,6 +22,8 @@ pub const PROFILE: &str = "patchset-v1";
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ItemId {
     Region,
+    /// Полная замена системного промпта одним из режимов.
+    Prompt(PromptMode),
     Pi(&'static str),
     Clawgod(&'static str),
 }
@@ -67,6 +71,8 @@ impl Item {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     pub region: bool,
+    /// Полная замена системного промпта; исключает точечные директивы.
+    pub prompt: PromptMode,
     pub pi: BTreeSet<&'static str>,
     pub clawgod: BTreeSet<&'static str>,
 }
@@ -77,8 +83,12 @@ impl Selection {
         if self.region {
             parts.push("region".to_string());
         }
-        parts.extend(self.pi.iter().map(|name| (*name).to_string()));
-        parts.extend(self.clawgod.iter().map(|name| format!("clawgod:{name}")));
+        if self.prompt != PromptMode::Off {
+            parts.push(format!("prompt:{}", self.prompt.name()));
+        } else {
+            parts.extend(self.pi.iter().map(|name| (*name).to_string()));
+            parts.extend(self.clawgod.iter().map(|name| format!("clawgod:{name}")));
+        }
         if parts.is_empty() {
             format!("{PROFILE}:clean")
         } else {
@@ -91,10 +101,14 @@ impl Selection {
 pub fn current_selection(targets: &[FoundTarget]) -> Selection {
     let mut selection = Selection::default();
     for item in inventory(targets) {
-        if !item.selected() {
-            continue;
-        }
         match item.id {
+            ItemId::Prompt(mode) => {
+                // Режим считается включённым только когда он включён везде.
+                if item.state() == ItemState::On {
+                    selection.prompt = mode;
+                }
+            }
+            _ if !item.selected() => {}
             ItemId::Region => selection.region = true,
             ItemId::Pi(name) => {
                 selection.pi.insert(name);
@@ -103,6 +117,11 @@ pub fn current_selection(targets: &[FoundTarget]) -> Selection {
                 selection.clawgod.insert(name);
             }
         }
+    }
+    if selection.prompt != PromptMode::Off {
+        // Точечные директивы не применяются вместе с полной заменой промпта.
+        selection.pi.clear();
+        selection.clawgod.clear();
     }
     selection
 }
@@ -134,6 +153,17 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
             id: ItemId::Clawgod(stat.name),
             title: stat.title,
             effect: stat.effect,
+            available: 0,
+            on: 0,
+            off: 0,
+        })
+        .collect();
+    let mut prompt_items: Vec<Item> = [PromptMode::Pi, PromptMode::Clawgod]
+        .into_iter()
+        .map(|mode| Item {
+            id: ItemId::Prompt(mode),
+            title: mode.title(),
+            effect: mode.effect(),
             available: 0,
             on: 0,
             off: 0,
@@ -176,12 +206,44 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
                 }
             }
         }
+        if harness::is_supported_target(target.kind) {
+            let state = promptmode::state_for_data(&data);
+            for item in prompt_items.iter_mut() {
+                let ItemId::Prompt(mode) = item.id else {
+                    continue;
+                };
+                match state {
+                    PromptState::Unknown => {}
+                    PromptState::Stock => {
+                        item.available += 1;
+                        item.off += 1;
+                    }
+                    PromptState::Pi | PromptState::Clawgod => {
+                        item.available += 1;
+                        if state == state_of(mode) {
+                            item.on += 1;
+                        } else {
+                            item.off += 1;
+                        }
+                    }
+                }
+            }
+        }
     }
-    let mut items = Vec::with_capacity(pi.len() + clawgod_items.len() + 1);
+    let mut items = Vec::with_capacity(pi.len() + clawgod_items.len() + prompt_items.len() + 1);
     items.push(region);
+    items.extend(prompt_items);
     items.extend(pi);
     items.extend(clawgod_items);
     items
+}
+
+fn state_of(mode: PromptMode) -> PromptState {
+    match mode {
+        PromptMode::Pi => PromptState::Pi,
+        PromptMode::Clawgod => PromptState::Clawgod,
+        PromptMode::Off => PromptState::Stock,
+    }
 }
 
 /// Результат по одной цели: число изменённых участков (0 — файл уже вdesired виде).
@@ -228,6 +290,7 @@ pub(crate) fn rebuild(
     // Право инструмента менять байты ограничено известными участками эталона.
     let mut allowed = harness::span_positions(&stock);
     allowed.extend(clawgod::span_positions(&stock));
+    allowed.extend(promptmode::span_positions(&stock));
     if let Ok(plan) = patcher::plan_region(&stock, target.kind) {
         allowed.extend(diff_ranges(&stock, &plan.data));
     }
@@ -245,15 +308,21 @@ pub(crate) fn rebuild(
     if selection.region {
         data = patcher::plan_region(&data, target.kind)?.data.into_owned();
     }
-    if harness::is_supported_target(target.kind) && !selection.pi.is_empty() {
-        data = harness::plan_selected(&data, &selection.pi)?
-            .data
-            .into_owned();
-    }
-    if clawgod::is_supported_target(target.kind) && !selection.clawgod.is_empty() {
-        data = clawgod::plan_selected(&data, &selection.clawgod)?
-            .data
-            .into_owned();
+    if harness::is_supported_target(target.kind) {
+        if selection.prompt != PromptMode::Off {
+            data = promptmode::plan(&data, selection.prompt)?.into_owned();
+        } else {
+            if !selection.pi.is_empty() {
+                data = harness::plan_selected(&data, &selection.pi)?
+                    .data
+                    .into_owned();
+            }
+            if clawgod::is_supported_target(target.kind) && !selection.clawgod.is_empty() {
+                data = clawgod::plan_selected(&data, &selection.clawgod)?
+                    .data
+                    .into_owned();
+            }
+        }
     }
     if data.len() != current.len() {
         return Err("изменён размер файла; запись отменена".into());
@@ -277,7 +346,11 @@ fn stock_bytes(path: &std::path::Path, current: &[u8]) -> Result<(Vec<u8>, bool)
         .all(|stat| stat.patched == 0)
         && clawgod::inventory(current)
             .iter()
-            .all(|stat| stat.patched == 0);
+            .all(|stat| stat.patched == 0)
+        && !matches!(
+            promptmode::state_for_data(current),
+            PromptState::Pi | PromptState::Clawgod
+        );
     if clean {
         return Ok((current.to_vec(), false));
     }
@@ -392,6 +465,7 @@ mod tests {
     fn selection_all(pi: &[&'static str]) -> Selection {
         Selection {
             region: true,
+            prompt: PromptMode::Off,
             pi: pi.iter().copied().collect(),
             clawgod: Default::default(),
         }
@@ -467,12 +541,12 @@ mod tests {
         assert_eq!(harness::state_for_data(&data), HarnessState::PartlyOn);
     }
 
-    /// Fixture без участков clawgod: эти пункты отсутствуют, остальные должны
-    /// быть в ожидаемом состоянии.
+    /// Fixture без участков clawgod и без шаблонов промпта: эти пункты
+    /// отсутствуют, остальные должны быть в ожидаемом состоянии.
     fn assert_state(items: &[Item], expected: ItemState) {
         for item in items {
             match item.id {
-                ItemId::Clawgod(_) => {
+                ItemId::Clawgod(_) | ItemId::Prompt(_) => {
                     assert_eq!(item.state(), ItemState::Absent, "{item:?}")
                 }
                 _ => assert_eq!(item.state(), expected, "{item:?}"),
@@ -500,6 +574,55 @@ mod tests {
 
         apply_target(&target, &Selection::default()).unwrap();
         assert_state(&inventory(&[target]), ItemState::Off);
+    }
+
+    #[test]
+    fn prompt_mode_applies_switches_and_reverts_through_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let stock = build_elf(
+            &region_gate_x64(),
+            &harness_text(Some(&promptmode::fixture_text())),
+        );
+        let target = target(dir.path(), &stock);
+        let items = inventory(&[target.clone()]);
+        for mode in [PromptMode::Pi, PromptMode::Clawgod] {
+            let item = items
+                .iter()
+                .find(|item| item.id == ItemId::Prompt(mode))
+                .unwrap();
+            assert_eq!(item.state(), ItemState::Off, "{item:?}");
+            assert_eq!(item.available, 1, "{item:?}");
+        }
+
+        // Включение: полный промпт заменяет поведенческие шаблоны, размер цел.
+        let pi = Selection {
+            region: true,
+            prompt: PromptMode::Pi,
+            ..Default::default()
+        };
+        assert!(apply_target(&target, &pi).unwrap() > 0);
+        let patched = fs::read(&target.path).unwrap();
+        assert_eq!(patched.len(), stock.len());
+        assert_eq!(promptmode::state_for_data(&patched), PromptState::Pi);
+        assert_eq!(current_selection(&[target.clone()]).prompt, PromptMode::Pi);
+
+        // Повторение того же выбора ничего не пишет.
+        assert_eq!(apply_target(&target, &pi).unwrap(), 0);
+
+        // Прямое переключение режима: эталон берётся из журнала.
+        let clawgod = Selection {
+            region: true,
+            prompt: PromptMode::Clawgod,
+            ..Default::default()
+        };
+        assert!(apply_target(&target, &clawgod).unwrap() > 0);
+        let patched = fs::read(&target.path).unwrap();
+        assert_eq!(patched.len(), stock.len());
+        assert_eq!(promptmode::state_for_data(&patched), PromptState::Clawgod);
+
+        // Снятие возвращает ровно исходные байты.
+        assert!(apply_target(&target, &Selection::default()).unwrap() > 0);
+        assert_eq!(fs::read(&target.path).unwrap(), stock);
     }
 
     /// Правки вне известных патчей переживают операцию: файл берётся как эталон
@@ -675,6 +798,7 @@ mod tests {
         };
         let region = Selection {
             region: true,
+            prompt: PromptMode::Off,
             pi: Default::default(),
             clawgod: Default::default(),
         };

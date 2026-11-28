@@ -12,6 +12,7 @@ pub mod install_paths;
 pub mod opcodes;
 pub mod patcher;
 pub mod patchset;
+pub mod promptmode;
 pub mod v8_cache;
 #[cfg(windows)]
 mod windows_installations;

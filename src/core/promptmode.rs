@@ -1,0 +1,378 @@
+//! Полная замена поведенческого системного промпта Antigravity.
+//!
+//! Обвязка хранит системный промпт набором Go-шаблонов в data-секциях
+//! (`.../templates/system_prompts/*.tmpl`). Режим заменяет поведенческие
+//! шаблоны пустым комментарием Go-шаблона, а полный текст режима кладёт в
+//! `artifacts.tmpl`, который отрисовывается в каждом собранном промпте.
+//!
+//! Все замены длина-сохраняющие: размер файла не меняется, строка-шаблон
+//! остаётся валидной, а `{{/* ... */}}` не выводит ничего. Машинный код не
+//! затрагивается. Служебные разделы (MCP-серверы, субагенты, skills,
+//! транскрипты, batch-вызовы) описывают возможности обвязки, а не манеру
+//! поведения, и остаются на месте.
+
+use crate::core::harness::find;
+use std::borrow::Cow;
+
+/// Полный текст режима pi, адаптированный под инструменты Antigravity.
+pub const PI_PROMPT: &str = include_str!("../../assets/prompts/pi.txt");
+/// Полный текст режима clawgod, адаптированный под инструменты Antigravity.
+pub const CLAWGOD_PROMPT: &str = include_str!("../../assets/prompts/clawgod.txt");
+
+const PI_MARKER: &[u8] = b"You are pi, a coding assistant running inside Antigravity";
+const CLAWGOD_MARKER: &[u8] = b"You are a Claude agent, built on Anthropic's Claude Agent SDK.";
+
+/// Выбранный режим полного промпта. `Off` — исходный промпт Antigravity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum PromptMode {
+    #[default]
+    Off,
+    Pi,
+    Clawgod,
+}
+
+impl PromptMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            PromptMode::Off => "off",
+            PromptMode::Pi => "pi",
+            PromptMode::Clawgod => "clawgod",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PromptMode::Off => "Исходный промпт",
+            PromptMode::Pi => "Промпт pi",
+            PromptMode::Clawgod => "Промпт clawgod",
+        }
+    }
+
+    pub fn effect(self) -> &'static str {
+        match self {
+            PromptMode::Off => "поведенческий промпт Antigravity без замены",
+            PromptMode::Pi => {
+                "весь поведенческий промпт заменяется промптом pi с агентским циклом под инструменты Antigravity"
+            }
+            PromptMode::Clawgod => {
+                "весь поведенческий промпт заменяется промптом clawgod (Claude Code) с агентским циклом под инструменты Antigravity"
+            }
+        }
+    }
+
+    fn prompt(self) -> Option<&'static str> {
+        match self {
+            PromptMode::Off => None,
+            PromptMode::Pi => Some(PI_PROMPT),
+            PromptMode::Clawgod => Some(CLAWGOD_PROMPT),
+        }
+    }
+}
+
+/// Состояние шаблонов промпта в конкретном файле.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptState {
+    /// Исходные шаблоны Antigravity на месте.
+    Stock,
+    /// Уже включён режим pi.
+    Pi,
+    /// Уже включён режим clawgod.
+    Clawgod,
+    /// Ни исходных якорей, ни маркеров режима: версия не поддерживается.
+    Unknown,
+}
+
+/// Шаблон системного промпта: якорь начала и (включая) якорь конца.
+///
+/// Якоря взяты из самих файлов шаблонов; каждый встречается в бинарнике ровно
+/// один раз, поэтому замена не может задеть чужую строку. Если версия изменила
+/// шаблон, якорь не найдётся и режим не применится — молчаливой частичной
+/// замены не бывает.
+struct Template {
+    name: &'static str,
+    start: &'static [u8],
+    end: &'static [u8],
+}
+
+/// Шаблон, в который кладётся полный текст режима. `artifacts.tmpl` — самый
+/// большой из поведенческих шаблонов; он отрисовывается в каждом промпте.
+const HOST: &str = "artifacts";
+
+const TEMPLATES: &[Template] = &[
+    Template {
+        name: HOST,
+        start: b"Artifacts are special ma",
+        end: b"They will be persisted.\n",
+    },
+    Template {
+        name: "identity",
+        start: b"{{- /* LINT.IfChange(ant",
+        end: b":antigravity_identity) */ -}}\n",
+    },
+    Template {
+        name: "guidelines",
+        start: b"{{- /*\nThis template file s",
+        end: b"e UI when appropriate).\n",
+    },
+    Template {
+        name: "communication_style",
+        start: b"{{- /*\nThis template file is used to specify the C",
+        end: b"lashes for paths.{{end}}",
+    },
+    Template {
+        name: "persistent_context",
+        start: b"# Persistent Context\n\nYo",
+        end: b"nd you need raw details\n",
+    },
+];
+
+/// Участок шаблона в файле: строго по одному вхождению каждого якоря.
+fn locate(data: &[u8], template: &Template) -> Result<(usize, usize), String> {
+    let start = find(data, template.start, 0)
+        .ok_or_else(|| format!("шаблон {} не найден в этой версии", template.name))?;
+    if find(data, template.start, start + 1).is_some() {
+        return Err(format!("якорь начала {} неоднозначен", template.name));
+    }
+    let end = find(data, template.end, start + template.start.len())
+        .ok_or_else(|| format!("конец шаблона {} не найден в этой версии", template.name))?;
+    if find(data, template.end, end + 1).is_some() {
+        return Err(format!("якорь конца {} неоднозначен", template.name));
+    }
+    Ok((start, end + template.end.len()))
+}
+
+/// Все участки шаблонов; используется проверкой прав инструмента и тестами.
+pub fn span_positions(data: &[u8]) -> Vec<(usize, usize)> {
+    TEMPLATES
+        .iter()
+        .filter_map(|template| locate(data, template).ok())
+        .collect()
+}
+
+/// Исходные шаблоны на месте (файл ещё не в одном из режимов).
+pub fn stock_present(data: &[u8]) -> bool {
+    TEMPLATES
+        .iter()
+        .all(|template| locate(data, template).is_ok())
+}
+
+pub fn state_for_data(data: &[u8]) -> PromptState {
+    let pi = find(data, PI_MARKER, 0).is_some();
+    let clawgod = find(data, CLAWGOD_MARKER, 0).is_some();
+    match (pi, clawgod) {
+        (true, false) => PromptState::Pi,
+        (false, true) => PromptState::Clawgod,
+        (true, true) => PromptState::Unknown,
+        (false, false) => {
+            if stock_present(data) {
+                PromptState::Stock
+            } else {
+                PromptState::Unknown
+            }
+        }
+    }
+}
+
+/// Состояние режима в файле по пути; `None`, если файл не читается.
+pub fn state_for_path(path: &std::path::Path) -> Option<PromptState> {
+    Some(state_for_data(&std::fs::read(path).ok()?))
+}
+
+/// Подпись состояния для диагностики.
+pub fn state_label(state: PromptState) -> &'static str {
+    match state {
+        PromptState::Stock => "выключен",
+        PromptState::Pi => "включён: pi",
+        PromptState::Clawgod => "включён: clawgod",
+        PromptState::Unknown => "нужна проверка",
+    }
+}
+
+/// Комментарий Go-шаблона ровно на `len` байт: текст, затем `{{/* ... */}}`.
+/// Комментарий не выводится, поэтому дополнение не попадает в промпт.
+fn padded(text: &[u8], len: usize) -> Result<Vec<u8>, String> {
+    // Комментарий `{{/* ... */}}` занимает 8 байт и не выводится.
+    if text.len() + 8 > len {
+        return Err(format!(
+            "текст режима ({} байт) не помещается в участок {} байт",
+            text.len(),
+            len
+        ));
+    }
+    let mut out = Vec::with_capacity(len);
+    out.extend_from_slice(text);
+    out.extend_from_slice(b"{{/*");
+    out.resize(len - 4, b' ');
+    out.extend_from_slice(b"*/}}");
+    Ok(out)
+}
+
+/// План замены: исходные байты не меняются, возвращается копия с шаблонами.
+pub fn plan(data: &[u8], mode: PromptMode) -> Result<Cow<'_, [u8]>, String> {
+    if mode == PromptMode::Off {
+        return Ok(Cow::Borrowed(data));
+    }
+    let prompt = mode
+        .prompt()
+        .ok_or_else(|| "режим промпта не выбран".to_string())?;
+    if prompt.contains("{{") || prompt.contains('\0') {
+        return Err("текст режима содержит управляющие последовательности шаблона".into());
+    }
+    let mut spans = Vec::with_capacity(TEMPLATES.len());
+    for template in TEMPLATES {
+        spans.push((template, locate(data, template)?));
+    }
+    // Участки не должны пересекаться: иначе одна замена испортит другую.
+    let mut ordered: Vec<(usize, usize)> = spans.iter().map(|(_, span)| *span).collect();
+    ordered.sort_unstable();
+    if ordered.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err("участки шаблонов промпта перекрываются".into());
+    }
+    let host = spans
+        .iter()
+        .find(|(template, _)| template.name == HOST)
+        .map(|(_, span)| *span)
+        .ok_or("шаблон-носитель промпта не найден")?;
+    let body = padded(prompt.as_bytes(), host.1 - host.0)?;
+    let mut output = data.to_vec();
+    for (template, (start, end)) in &spans {
+        let replacement = if template.name == HOST {
+            body.clone()
+        } else {
+            padded(b"", end - start)?
+        };
+        let slot = output
+            .get_mut(*start..*end)
+            .ok_or("Шаблон выходит за пределы секции")?;
+        slot.copy_from_slice(&replacement);
+    }
+    Ok(Cow::Owned(output))
+}
+
+/// Синтетические шаблоны с якорями реального файла; для тестов этого и
+/// соседних модулей.
+#[cfg(test)]
+pub(crate) fn fixture_text() -> Vec<u8> {
+    let mut data = Vec::new();
+    for template in TEMPLATES {
+        data.extend_from_slice(b"\x00");
+        data.extend_from_slice(template.start);
+        data.extend(std::iter::repeat_n(b'x', 8000));
+        data.extend_from_slice(template.end);
+    }
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Vec<u8> {
+        let mut data = b"header:".to_vec();
+        data.extend_from_slice(&fixture_text());
+        data.extend_from_slice(b"tail");
+        data
+    }
+
+    #[test]
+    fn replaces_every_behavioural_template_and_keeps_size() {
+        let stock = fixture();
+        let plan = plan(&stock, PromptMode::Pi).unwrap();
+        assert_eq!(plan.len(), stock.len());
+        assert!(matches!(plan, Cow::Owned(_)));
+        let patched = plan.as_ref();
+        assert_eq!(state_for_data(patched), PromptState::Pi);
+        assert!(!stock_present(patched));
+        // Полный текст режима лежит в шаблоне-носителе.
+        let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
+        let (start, end) = locate(&stock, host).unwrap();
+        assert!(PI_PROMPT.len() + 8 <= end - start);
+        assert_eq!(
+            &patched[start..start + PI_PROMPT.len()],
+            PI_PROMPT.as_bytes()
+        );
+        // Остальные шаблоны заменены пустым комментарием.
+        for template in TEMPLATES.iter().filter(|t| t.name != HOST) {
+            let (s, e) = locate(&stock, template).unwrap();
+            let slot = &patched[s..e];
+            assert!(slot.starts_with(b"{{/*"));
+            assert!(slot.ends_with(b"*/}}"));
+            assert!(slot[4..slot.len() - 4].iter().all(|b| *b == b' '));
+        }
+    }
+
+    #[test]
+    fn clawgod_fits_the_host_and_is_detected() {
+        let stock = fixture();
+        let patched = plan(&stock, PromptMode::Clawgod).unwrap();
+        assert_eq!(state_for_data(patched.as_ref()), PromptState::Clawgod);
+        assert!(
+            CLAWGOD_PROMPT.len() + 8 <= {
+                let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
+                let (s, e) = locate(&stock, host).unwrap();
+                e - s
+            }
+        );
+    }
+
+    #[test]
+    fn a_missing_anchor_fails_closed() {
+        let mut stock = fixture();
+        let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
+        let at = find(&stock, host.start, 0).unwrap();
+        stock[at] = b'X';
+        let error = plan(&stock, PromptMode::Pi).unwrap_err();
+        assert!(error.contains("artifacts"), "{error}");
+    }
+
+    #[test]
+    fn a_duplicated_anchor_fails_closed() {
+        let mut stock = fixture();
+        let identity = TEMPLATES.iter().find(|t| t.name == "identity").unwrap();
+        stock.extend_from_slice(identity.start);
+        stock.extend_from_slice(identity.end);
+        let error = plan(&stock, PromptMode::Pi).unwrap_err();
+        assert!(error.contains("неоднозначен"), "{error}");
+    }
+
+    #[test]
+    fn the_embedded_prompts_are_plain_text() {
+        for prompt in [PI_PROMPT, CLAWGOD_PROMPT] {
+            assert!(!prompt.contains("{{"));
+            assert!(!prompt.contains('\0'));
+            assert!(!prompt.is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_prompt_without_anchors_is_unsupported() {
+        assert_eq!(state_for_data(b"nothing here"), PromptState::Unknown);
+    }
+
+    /// Проверка на настоящих сборках Antigravity. Пути задаются переменными
+    /// окружения; без них тест ничего не делает.
+    #[test]
+    #[ignore = "нужны реальные сборки в AGY_REAL_WINDOWS / AGY_REAL_LINUX"]
+    fn real_builds_accept_both_modes() {
+        for variable in ["AGY_REAL_WINDOWS", "AGY_REAL_LINUX"] {
+            let Ok(path) = std::env::var(variable) else {
+                continue;
+            };
+            let stock = std::fs::read(&path).unwrap();
+            assert!(stock_present(&stock), "{path}: шаблоны не найдены");
+            assert_eq!(span_positions(&stock).len(), TEMPLATES.len(), "{path}");
+            for (mode, state) in [
+                (PromptMode::Pi, PromptState::Pi),
+                (PromptMode::Clawgod, PromptState::Clawgod),
+            ] {
+                let patched = plan(&stock, mode).unwrap();
+                assert_eq!(patched.len(), stock.len(), "{path}: размер изменился");
+                assert_eq!(state_for_data(patched.as_ref()), state, "{path}");
+                let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
+                let (start, _) = locate(&stock, host).unwrap();
+                let prompt = mode.prompt().unwrap();
+                assert_eq!(&patched[start..start + prompt.len()], prompt.as_bytes());
+            }
+        }
+    }
+}
