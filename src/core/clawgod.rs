@@ -18,6 +18,7 @@ use crate::core::harness::{self, PatchStat, PromptPatch};
 use crate::core::patcher::{
     PatchOutcome, Plan, ensure_file_closed, ensure_not_symlink, operation_guard, prepare_for_write,
 };
+use crate::core::promptmode;
 use std::collections::BTreeSet;
 
 pub const PROFILE: &str = "harness-clawgod-v1";
@@ -99,7 +100,17 @@ pub fn declared_patches() -> Vec<PatchStat> {
         .collect()
 }
 
+/// Файл уже в одном из режимов полного промпта. Тексты режимов дословно
+/// содержат строки замен clawgod, поэтому без этой проверки инвентаризация
+/// принимала бы их за применённые пункты.
+fn prompt_mode_active(data: &[u8]) -> bool {
+    promptmode::mode_text_present(data)
+}
+
 pub fn inventory(data: &[u8]) -> Vec<PatchStat> {
+    if prompt_mode_active(data) {
+        return declared_patches();
+    }
     match harness::data_sections(data) {
         Ok(ranges) => harness::inventory_for(data, &ranges, PATCHES),
         Err(_) => Vec::new(),
@@ -122,6 +133,9 @@ pub fn is_supported_target(kind: TargetKind) -> bool {
 
 /// Names of the clawgod items already present in `data`, in registry order.
 pub fn patched_names(data: &[u8]) -> BTreeSet<&'static str> {
+    if prompt_mode_active(data) {
+        return BTreeSet::new();
+    }
     inventory(data)
         .into_iter()
         .filter(|stat| stat.patched > 0)
@@ -238,6 +252,30 @@ mod tests {
         let second = plan(&first.data).expect("повторный план");
         assert_eq!((second.changes, second.existing), (0, 2));
         assert_eq!(second.data, first.data, "повтор изменил байты");
+    }
+
+    /// Текст режима clawgod дословно содержит строки замен обоих пунктов.
+    /// Инвентаризация не должна принимать их за применённые патчи.
+    #[test]
+    fn a_prompt_mode_is_not_mistaken_for_applied_clawgod_items() {
+        use crate::core::promptmode::{self, PromptMode, PromptState};
+
+        let elf = build_elf(b"code", &promptmode::fixture_text());
+        let patched = promptmode::plan(&elf, PromptMode::Clawgod).expect("режим clawgod применён");
+        assert_eq!(
+            promptmode::state_for_data(patched.as_ref()),
+            PromptState::Clawgod
+        );
+        assert!(
+            patched_names(patched.as_ref()).is_empty(),
+            "текст режима принят за применённые пункты clawgod"
+        );
+        assert!(
+            inventory(patched.as_ref())
+                .iter()
+                .all(|stat| stat.patched == 0),
+            "маркеры режима попали в счётчик патчей"
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::core::detector::{
 use crate::core::harness::{self, HarnessState};
 use crate::core::patcher::{PatchOutcome, patch_target, restore_target};
 use crate::core::patchset;
+use crate::core::promptmode::{self, PromptState};
 use crate::core::v8_cache::clear_ide_v8_caches;
 use crate::diagnostics::attempt::{AttemptOutcome, AttemptRecorder, Operation};
 use crate::net::{NetworkSetup, SetupProgress, SetupStage, apply_dns_rules, remove_dns_rules};
@@ -1005,6 +1006,22 @@ fn pi_mode_roots() -> Option<Vec<std::path::PathBuf>> {
     Some(find_installations())
 }
 
+/// Цели, в которых включён режим полного промпта. Точечные директивы обвязки
+/// с ним несовместимы, поэтому `[8]`/`[9]` не должны менять такие файлы.
+fn targets_in_prompt_mode(targets: &[FoundTarget]) -> Vec<&FoundTarget> {
+    targets
+        .iter()
+        .filter(|target| {
+            std::fs::read(&target.path).is_ok_and(|data| {
+                matches!(
+                    promptmode::state_for_data(&data),
+                    PromptState::Pi | PromptState::Clawgod
+                )
+            })
+        })
+        .collect()
+}
+
 fn pi_mode_apply(enable: bool) -> bool {
     let roots = match pi_mode_roots() {
         Some(roots) => roots,
@@ -1019,6 +1036,16 @@ fn pi_mode_apply(enable: bool) -> bool {
         eprintln!(
             "  \x1b[31m✗\x1b[0m Нет целей, поддерживающих Pi-режим (языковой сервер или agy)."
         );
+        return false;
+    }
+    let blocked = targets_in_prompt_mode(&targets);
+    if !blocked.is_empty() {
+        for target in &blocked {
+            println!(
+                "  \x1b[33m–\x1b[0m {}: включён режим промпта — сначала выключите его на экране 10",
+                target_label(target)
+            );
+        }
         return false;
     }
     let paths: Vec<_> = targets.iter().map(|t| t.path.clone()).collect();
@@ -1146,7 +1173,7 @@ pub fn handle_patch_selection() -> bool {
         println!("  ПАТЧИ ПРОМПТА\n");
         println!("  Отмеченное = состояние файлов после применения.");
         println!("  Снятый пункт возвращается к исходным байтам из backup.");
-        println!("  Промпт pi и промпт clawgod заменяют весь поведенческий промпт");
+        println!("  Промпт pi и промпт clawgod заменяют пять поведенческих шаблонов");
         println!("  и несовместимы с точечными пунктами.\n");
         for (index, item) in items.iter().enumerate() {
             let state = item.state();
@@ -1245,9 +1272,20 @@ fn toggle_selection(selection: &mut patchset::Selection, id: &patchset::ItemId) 
 }
 
 /// Всё, что доступно в установленной версии; недоступные пункты не отмечаются.
-/// Режимы полного промпта взаимоисключающие, поэтому «включить все» их не трогает.
+/// Режимы полного промпта взаимоисключающие, поэтому «включить все» их не
+/// снимает: действующий режим сохраняется, а точечные пункты не отмечаются.
 fn full_selection(items: &[patchset::Item]) -> patchset::Selection {
     let mut selection = patchset::Selection::default();
+    if let Some(mode) = items.iter().find_map(|item| match item.id {
+        patchset::ItemId::Prompt(mode) if item.selected() => Some(mode),
+        _ => None,
+    }) {
+        selection.prompt = mode;
+        selection.region = items.iter().any(|item| {
+            item.id == patchset::ItemId::Region && item.state() != patchset::ItemState::Absent
+        });
+        return selection;
+    }
     for item in items {
         if item.state() == patchset::ItemState::Absent {
             continue;
@@ -2110,5 +2148,50 @@ mod tests {
         toggle_selection(&mut selection, &pi_prompt);
         toggle_selection(&mut selection, &pi_prompt);
         assert_eq!(selection.prompt, patchset::PromptMode::Off);
+    }
+
+    /// «Включить все точечные» не должно молча снимать действующий режим
+    /// полного промпта: режим сохраняется, несовместимые пункты не отмечаются.
+    #[test]
+    fn full_selection_keeps_an_active_prompt_mode() {
+        let mut prompt = item(patchset::ItemId::Prompt(patchset::PromptMode::Pi), 2);
+        prompt.on = 2;
+        prompt.off = 0;
+        let items = vec![
+            item(patchset::ItemId::Region, 2),
+            prompt,
+            item(patchset::ItemId::Pi("tool_paranoia"), 2),
+        ];
+        let all = full_selection(&items);
+        assert_eq!(all.prompt, patchset::PromptMode::Pi);
+        assert!(
+            all.pi.is_empty(),
+            "точечные пункты отмечены вместе с режимом"
+        );
+        assert!(all.region, "гейт региона снят вместе с режимом");
+    }
+
+    #[test]
+    fn targets_in_prompt_mode_detects_a_mode_file() {
+        use crate::core::harness::fixture::build_elf;
+        use crate::core::promptmode::{self, PromptMode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let stock = build_elf(b"code", &promptmode::fixture_text());
+        let stock_path = dir.path().join("stock");
+        std::fs::write(&stock_path, &stock).unwrap();
+        let patched_path = dir.path().join("patched");
+        let patched = promptmode::plan(&stock, PromptMode::Pi).unwrap();
+        std::fs::write(&patched_path, patched.as_ref()).unwrap();
+
+        let target = |path| FoundTarget {
+            path,
+            kind: crate::core::detector::TargetKind::LanguageServer,
+            name: "language_server".into(),
+        };
+        let targets = vec![target(stock_path), target(patched_path.clone())];
+        let blocked = targets_in_prompt_mode(&targets);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].path, patched_path);
     }
 }

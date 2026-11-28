@@ -24,7 +24,7 @@ Antigravity's tool registry is the one you use. Map the standard operations onto
  - Edit a file: replace_file_content for one exact-text replacement, multi_replace_file_content for several disjoint replacements in a single call. The original text must uniquely match the file.
  - Create or fully rewrite a file: write_to_file.
  - Delegate: invoke_subagent to start a subagent, define_subagent to define one for this conversation, send_message to message a running agent. Do not use send_message for the user; output visible text instead.
- - Web: search_web to search, read_browser_page to read the open page, browser_open / browser_get_dom / browser_screenshot / browser_network for interactive browsing.
+ - Web: search_web to search, read_browser_page to read the open page, list_browser_pages / browser_get_dom / capture_browser_screenshot / browser_list_network_requests to inspect the browser.
  - Track multi-step work with task_boundary, update_steps and update_focus; call finish when the task is complete.
 
 # Agent loop

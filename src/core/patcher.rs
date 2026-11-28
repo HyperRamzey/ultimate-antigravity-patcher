@@ -1,13 +1,15 @@
 use crate::core::{
+    clawgod,
     detector::{FoundTarget, TargetKind},
     harness::{self, HarnessState},
     opcodes::*,
+    promptmode::{self, PromptMode, PromptState},
 };
 use crate::system::journal;
 use object::{Architecture, Object, ObjectSection, SectionKind};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     ops::Range,
     path::{Path, PathBuf},
@@ -234,18 +236,37 @@ fn cli_x64_gate2_branches_share_target(bytes: &[u8]) -> bool {
     je + 9 == jne + 19
 }
 
-/// Пересборка гейтов из эталона обязана сохранить Pi-режим, если он был включён
-/// в файле до записи: директивы лежат в read-only данных и к гейтам отношения
-/// не имеют. Если директивы не помещаются, план остаётся только с гейтами: файл
-/// не портится, а состояние честно покажет «частично включён».
-fn preserve_pi_mode(plan: &mut Plan<'_>, enabled: bool) {
-    if !enabled {
+/// Пересборка гейтов из эталона обязана сохранить директивы, не относящиеся
+/// к гейтам: Pi-режим, режим полного промпта или выбранные пункты clawgod. Они
+/// лежат в read-only данных и к гейтам отношения не имеют. Если директива не
+/// помещается, план остаётся только с гейтами: файл не портится, а состояние
+/// честно покажет «частично включён».
+fn preserve_directives(
+    plan: &mut Plan<'_>,
+    pi_was_on: bool,
+    prompt_was_on: Option<PromptMode>,
+    clawgod_was_on: &BTreeSet<&'static str>,
+) {
+    if let Some(mode) = prompt_was_on {
+        if let Ok(data) = promptmode::plan(&plan.data, mode) {
+            plan.changes += promptmode::REPLACED_TEMPLATES;
+            plan.data = Cow::Owned(data.into_owned());
+        }
         return;
     }
-    if let Ok(directives) = harness::plan(&plan.data) {
-        plan.changes += directives.changes;
-        let data = directives.data.into_owned();
-        plan.data = Cow::Owned(data);
+    if pi_was_on {
+        if let Ok(directives) = harness::plan(&plan.data) {
+            plan.changes += directives.changes;
+            let data = directives.data.into_owned();
+            plan.data = Cow::Owned(data);
+        }
+    }
+    if !clawgod_was_on.is_empty() {
+        if let Ok(directives) = clawgod::plan_selected(&plan.data, clawgod_was_on) {
+            plan.changes += directives.changes;
+            let data = directives.data.into_owned();
+            plan.data = Cow::Owned(data);
+        }
     }
 }
 
@@ -1290,6 +1311,12 @@ fn patch_target_locked(target: &FoundTarget) -> Result<PatchOutcome, String> {
             harness::state_for_data(&before),
             HarnessState::On | HarnessState::PartlyOn
         );
+        let prompt_was_on = match promptmode::state_for_data(&before) {
+            PromptState::Pi => Some(PromptMode::Pi),
+            PromptState::Clawgod => Some(PromptMode::Clawgod),
+            _ => None,
+        };
+        let clawgod_was_on = clawgod::patched_names(&before);
         ensure_file_closed(&target.path)?;
         #[cfg(target_os = "macos")]
         crate::system::macos_app::check_write_access(&target.path)?;
@@ -1308,7 +1335,7 @@ fn patch_target_locked(target: &FoundTarget) -> Result<PatchOutcome, String> {
             // record retains that baseline, including after an interrupted write.
             let changes = p.as_ref().map(|p| p.changes).unwrap_or(fresh.changes);
             let mut rebuilt = Plan { changes, ..fresh };
-            preserve_pi_mode(&mut rebuilt, pi_was_on);
+            preserve_directives(&mut rebuilt, pi_was_on, prompt_was_on, &clawgod_was_on);
             p = Some(rebuilt);
             require_continuation = true;
         } else {
@@ -1329,7 +1356,7 @@ fn patch_target_locked(target: &FoundTarget) -> Result<PatchOutcome, String> {
                 Some(&original),
             )?;
             before = original;
-            preserve_pi_mode(&mut fresh, pi_was_on);
+            preserve_directives(&mut fresh, pi_was_on, prompt_was_on, &clawgod_was_on);
             p = Some(fresh);
         }
     }
@@ -2972,5 +2999,56 @@ mod tests {
         assert_eq!(check_target_state(&target), BinaryState::Unknown);
         drop(lock);
         assert_eq!(check_target_state(&target), BinaryState::Stock);
+    }
+
+    /// Пересборка гейтов из эталона не должна терять режим полного промпта.
+    #[test]
+    fn a_prompt_mode_survives_a_gate_rebuild() {
+        use crate::core::harness::fixture::build_elf;
+        use crate::core::promptmode::{self, PromptMode, PromptState};
+
+        let stock = build_elf(b"code", &promptmode::fixture_text());
+        let mut plan = Plan {
+            data: Cow::Owned(stock.clone()),
+            changes: 1,
+            existing: 0,
+            profile: String::new(),
+        };
+        preserve_directives(
+            &mut plan,
+            false,
+            Some(PromptMode::Clawgod),
+            &BTreeSet::new(),
+        );
+        assert_eq!(promptmode::state_for_data(&plan.data), PromptState::Clawgod);
+        assert_eq!(plan.data.len(), stock.len(), "размер файла изменён");
+        assert_eq!(plan.changes, 1 + promptmode::REPLACED_TEMPLATES);
+    }
+
+    /// Пересборка гейтов из эталона не должна терять пункты clawgod.
+    #[test]
+    fn clawgod_items_survive_a_gate_rebuild() {
+        use crate::core::harness::fixture::{build_elf, harness_text};
+
+        let mut rodata = harness_text(None);
+        rodata.extend_from_slice(&crate::core::clawgod::fixture::prompt_text(None));
+        let stock = build_elf(b"code", &rodata);
+        let patched = crate::core::clawgod::plan(&stock).unwrap();
+        let names = crate::core::clawgod::patched_names(&patched.data);
+        assert_eq!(names.len(), 2, "оба пункта должны быть в эталоне");
+
+        let mut plan = Plan {
+            data: Cow::Owned(stock.clone()),
+            changes: 1,
+            existing: 0,
+            profile: String::new(),
+        };
+        preserve_directives(&mut plan, false, None, &names);
+        assert_eq!(
+            crate::core::clawgod::patched_names(&plan.data),
+            names,
+            "пункты clawgod стёрты пересборкой гейтов"
+        );
+        assert_eq!(plan.data.len(), stock.len());
     }
 }
