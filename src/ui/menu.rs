@@ -1177,12 +1177,18 @@ pub fn handle_patch_selection() -> bool {
         println!("  и несовместимы с точечными пунктами.\n");
         for (index, item) in items.iter().enumerate() {
             let state = item.state();
+            let blocked = blocked_by_prompt(&selection, &item.id);
             let mark = if selection_contains(&selection, &item.id) {
                 "\x1b[92m[✓]\x1b[0m"
             } else {
                 "\x1b[90m[ ]\x1b[0m"
             };
-            let note = if state == patchset::ItemState::Absent {
+            let note = if blocked {
+                format!(
+                    "\x1b[90mнедоступно вместе с промптом {}\x1b[0m",
+                    selection.prompt.name()
+                )
+            } else if state == patchset::ItemState::Absent {
                 "\x1b[90mнет в этой версии\x1b[0m".to_string()
             } else {
                 format!(
@@ -1192,13 +1198,17 @@ pub fn handle_patch_selection() -> bool {
                     item.available
                 )
             };
-            println!(
-                "  \x1b[96m[{}]\x1b[0m {} {:<24} {}",
-                index + 1,
-                mark,
-                item.title,
-                note
-            );
+            let number = if blocked {
+                format!("\x1b[90m[{}]\x1b[0m", index + 1)
+            } else {
+                format!("\x1b[96m[{}]\x1b[0m", index + 1)
+            };
+            let title = if blocked {
+                format!("\x1b[90m{:<24}\x1b[0m", item.title)
+            } else {
+                format!("{:<24}", item.title)
+            };
+            println!("  {} {} {} {}", number, mark, title, note);
             println!("      \x1b[90m{}\x1b[0m", item.effect);
         }
         println!(
@@ -1216,7 +1226,13 @@ pub fn handle_patch_selection() -> bool {
             other => match other.parse::<usize>() {
                 Ok(number) if (1..=items.len()).contains(&number) => {
                     let item = &items[number - 1];
-                    if item.state() == patchset::ItemState::Absent {
+                    if blocked_by_prompt(&selection, &item.id) {
+                        println!(
+                            "  Недоступно: выбран «{}». Снимите режим, чтобы менять точечные пункты.",
+                            selection.prompt.title()
+                        );
+                        pause();
+                    } else if item.state() == patchset::ItemState::Absent {
                         println!("  Такой участок в установленной версии не найден.");
                         pause();
                     } else {
@@ -1230,6 +1246,14 @@ pub fn handle_patch_selection() -> bool {
             },
         }
     }
+}
+
+/// Точечные пункты недоступны, пока выбран режим полного промпта: включение
+/// режима снимает их, поэтому менять их при выбранном режиме бессмысленно.
+/// Гейт региона и второй режим остаются доступны — второй режим заменяет первый.
+fn blocked_by_prompt(selection: &patchset::Selection, id: &patchset::ItemId) -> bool {
+    selection.prompt != patchset::PromptMode::Off
+        && matches!(id, patchset::ItemId::Pi(_) | patchset::ItemId::Clawgod(_))
 }
 
 fn selection_contains(selection: &patchset::Selection, id: &patchset::ItemId) -> bool {
@@ -2123,6 +2147,36 @@ mod tests {
             clawgod_names,
             "отключение Pi-режима сняло независимые пункты clawgod"
         );
+    }
+
+    /// Выбранный режим полного промпта блокирует только точечные пункты:
+    /// гейт региона и второй режим остаются доступными.
+    #[test]
+    fn a_selected_prompt_mode_locks_pointwise_items() {
+        let mut selection = patchset::Selection {
+            region: true,
+            prompt: patchset::PromptMode::Clawgod,
+            ..Default::default()
+        };
+        assert!(blocked_by_prompt(
+            &selection,
+            &patchset::ItemId::Pi("tool_paranoia")
+        ));
+        assert!(blocked_by_prompt(
+            &selection,
+            &patchset::ItemId::Clawgod("captcha")
+        ));
+        assert!(!blocked_by_prompt(&selection, &patchset::ItemId::Region));
+        assert!(!blocked_by_prompt(
+            &selection,
+            &patchset::ItemId::Prompt(patchset::PromptMode::Pi)
+        ));
+
+        selection.prompt = patchset::PromptMode::Off;
+        assert!(!blocked_by_prompt(
+            &selection,
+            &patchset::ItemId::Pi("tool_paranoia")
+        ));
     }
 
     #[test]
