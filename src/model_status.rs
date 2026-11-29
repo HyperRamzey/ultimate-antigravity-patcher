@@ -238,7 +238,8 @@ fn event(line: &str, now: i64, offset: time::UtcOffset) -> Option<Event> {
         || message.contains("cascade")
         || message.contains("language server")
         || message.contains("agent executor error")
-        || message.contains("run ended with error");
+        || message.contains("run ended with error")
+        || message.contains("run: attempt");
     let error = message.contains("error")
         || message.contains("failed")
         || message.contains("permission_denied")
@@ -266,7 +267,13 @@ fn event(line: &str, now: i64, offset: time::UtcOffset) -> Option<Event> {
         && error
         && (message.contains("quota exceeded")
             || message.contains("rate limit exceeded")
-            || message.contains("too many requests"))
+            || message.contains("too many requests")
+            // Antigravity CLI 1.5.x wraps the API error verbatim:
+            // "Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429)".
+            || message.contains("resource has been exhausted")
+            || message.contains("resource_exhausted")
+            || message.contains("check quota")
+            || message.contains("http 429"))
     {
         State::RateLimited
     } else if rpc && error {
@@ -475,6 +482,12 @@ mod tests {
         ] {
             assert_eq!(parse(cli), Some(State::RegionBlocked), "{cli}");
         }
+        assert_eq!(
+            parse(
+                "I0926 11:59:00.123456     308 run.go:308] Run: attempt 1 failed (transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).), retrying in 4s"
+            ),
+            Some(State::RateLimited)
+        );
         assert!(supported(Path::new("cli-20261118_002205.log")));
         assert!(!supported(Path::new("client-notes.txt")));
         for s in [

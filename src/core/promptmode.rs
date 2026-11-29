@@ -21,7 +21,15 @@ pub const PI_PROMPT: &str = include_str!("../../assets/prompts/pi.txt");
 pub const CLAWGOD_PROMPT: &str = include_str!("../../assets/prompts/clawgod.txt");
 
 const PI_MARKER: &[u8] = b"You are pi, a coding assistant running inside Antigravity";
-const CLAWGOD_MARKER: &[u8] = b"You are a Claude agent, built on Anthropic's Claude Agent SDK.";
+/// Identity line of the clawgod mode. It must not claim to be another vendor's
+/// agent: such a claim is not true of the backend that renders the prompt, and
+/// a prompt that impersonates a different vendor is the first thing the Code
+/// Assist gateway rejects.
+const CLAWGOD_MARKER: &[u8] = b"You are a coding agent running inside Antigravity";
+/// Identity line of clawgod modes applied by earlier versions; still recognized
+/// so the selection screen can see and revert them.
+const CLAWGOD_LEGACY_MARKER: &[u8] =
+    b"You are a Claude agent, built on Anthropic's Claude Agent SDK.";
 
 /// Выбранный режим полного промпта. `Off` — исходный промпт Antigravity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -162,13 +170,17 @@ pub fn stock_present(data: &[u8]) -> bool {
 
 /// Текст любого режима присутствует в байтах. Быстрая проверка без поиска
 /// шаблонных якорей; ею пользуется инвентаризация соседних директив.
+fn clawgod_present(data: &[u8]) -> bool {
+    find(data, CLAWGOD_MARKER, 0).is_some() || find(data, CLAWGOD_LEGACY_MARKER, 0).is_some()
+}
+
 pub(crate) fn mode_text_present(data: &[u8]) -> bool {
-    find(data, PI_MARKER, 0).is_some() || find(data, CLAWGOD_MARKER, 0).is_some()
+    find(data, PI_MARKER, 0).is_some() || clawgod_present(data)
 }
 
 pub fn state_for_data(data: &[u8]) -> PromptState {
     let pi = find(data, PI_MARKER, 0).is_some();
-    let clawgod = find(data, CLAWGOD_MARKER, 0).is_some();
+    let clawgod = clawgod_present(data);
     match (pi, clawgod) {
         (true, false) => PromptState::Pi,
         (false, true) => PromptState::Clawgod,
@@ -323,6 +335,25 @@ mod tests {
                 e - s
             }
         );
+    }
+
+    #[test]
+    fn a_legacy_clawgod_patch_is_still_detected() {
+        let stock = fixture();
+        let mut patched = plan(&stock, PromptMode::Clawgod).unwrap().into_owned();
+        let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
+        let (start, end) = locate(&stock, host).unwrap();
+        // Старый выпуск начинал промпт со старого маркера; повторяем это вручную.
+        assert!(CLAWGOD_LEGACY_MARKER.len() <= end - start);
+        patched[start..start + CLAWGOD_LEGACY_MARKER.len()].copy_from_slice(CLAWGOD_LEGACY_MARKER);
+        // Новый маркер затёрт вместе с началом промпта, pi-маркера здесь нет.
+        assert!(find(&patched, PI_MARKER, 0).is_none());
+        assert!(find(&patched, CLAWGOD_MARKER, 0).is_none());
+        assert_eq!(state_for_data(&patched), PromptState::Clawgod);
+        assert!(mode_text_present(&patched));
+        // Новый маркер по-прежнему распознаётся.
+        let current = plan(&stock, PromptMode::Clawgod).unwrap();
+        assert_eq!(state_for_data(current.as_ref()), PromptState::Clawgod);
     }
 
     #[test]
