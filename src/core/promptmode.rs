@@ -210,6 +210,63 @@ fn read_u64(data: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?))
 }
 
+/// Проверка кандидата: длина в разумных пределах, якорь начала внутри первых
+/// `MAX_PREFIX` байт ресурса.
+fn checked_span(
+    data: &[u8],
+    template: &Template,
+    start: usize,
+    length: usize,
+) -> Option<(usize, usize)> {
+    if length < template.start.len() || length > (1 << 20) {
+        return None;
+    }
+    let end = start.checked_add(length)?;
+    if end > data.len() {
+        return None;
+    }
+    let anchor = find(data, template.start, start)?;
+    (anchor < end && anchor - start <= MAX_PREFIX).then_some((start, end))
+}
+
+/// Кандидат участка по одной ссылке на путь. Раскладок две: общая запись из
+/// двух строковых заголовков (PE) и пара строк «путь, содержимое» (ELF и
+/// Mach-O), где указатель содержимого лежит в следующей строке.
+fn candidate_span(
+    file: &object::File<'_>,
+    data: &[u8],
+    template: &Template,
+    path_length: usize,
+    reference: usize,
+) -> Option<(usize, usize)> {
+    // PE: [path.ptr, path.len, content.ptr, content.len, hash16].
+    if read_u64(data, reference + 8) == Some(path_length as u64) {
+        let start = section_offset(file, read_u64(data, reference + 16)?)?;
+        let length = usize::try_from(read_u64(data, reference + 24)?).ok()?;
+        if let Some(span) = checked_span(data, template, start, length) {
+            return Some(span);
+        }
+    }
+    // ELF/Mach-O: [8, path.ptr, record.ptr]; содержимое — второй элемент
+    // следующей строки (через 24 байта).
+    let record = section_offset(file, read_u64(data, reference + RECORD_OFFSET)?)?;
+    let record = data.get(record..record + RECORD_SIZE)?;
+    let (Some(reserved), Some(length), Some(tail), Some(lines)) = (
+        read_u64(record, 0),
+        read_u64(record, 8),
+        read_u64(record, 32),
+        read_u64(record, 40),
+    ) else {
+        return None;
+    };
+    if reserved != 0 || tail != 0 || lines == 0 {
+        return None;
+    }
+    let length = usize::try_from(length).ok()?;
+    let start = section_offset(file, read_u64(data, reference + CONTENT_OFFSET)?)?;
+    checked_span(data, template, start, length)
+}
+
 /// Ресурсы пяти шаблонов по таблице встроенных файлов: начало и записанная
 /// длина. Таблицу создаёт генератор промпта, поэтому она переживает
 /// переписывание последних строк шаблонов между релизами CLI. Если таблица
@@ -228,49 +285,10 @@ fn table_spans(data: &[u8]) -> Option<Vec<TableSpan>> {
         let mut from = 0;
         while let Some(reference) = find(data, &path_address.to_le_bytes(), from) {
             from = reference + 1;
-            let (Some(record_address), Some(content_address)) = (
-                read_u64(data, reference + RECORD_OFFSET),
-                read_u64(data, reference + CONTENT_OFFSET),
-            ) else {
+            let Some((start, end)) = candidate_span(&file, data, template, path.len(), reference)
+            else {
                 continue;
             };
-            let Some(record_offset) = section_offset(&file, record_address) else {
-                continue;
-            };
-            let Some(record) = data.get(record_offset..record_offset + RECORD_SIZE) else {
-                continue;
-            };
-            let (Some(reserved), Some(length), Some(tail), Some(lines)) = (
-                read_u64(record, 0),
-                read_u64(record, 8),
-                read_u64(record, 32),
-                read_u64(record, 40),
-            ) else {
-                continue;
-            };
-            let Ok(length) = usize::try_from(length) else {
-                continue;
-            };
-            if reserved != 0
-                || tail != 0
-                || lines == 0
-                || length < template.start.len()
-                || length > (1 << 20)
-            {
-                continue;
-            }
-            let Some(start) = section_offset(&file, content_address) else {
-                continue;
-            };
-            let Some(end) = start.checked_add(length) else {
-                continue;
-            };
-            let Some(anchor) = find(data, template.start, start) else {
-                continue;
-            };
-            if end > data.len() || anchor >= end || anchor - start > MAX_PREFIX {
-                continue;
-            }
             if found.is_some() {
                 return None;
             }
@@ -476,12 +494,69 @@ pub(crate) fn fixture_text() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::harness::fixture::build_elf;
 
     fn fixture() -> Vec<u8> {
         let mut data = b"header:".to_vec();
         data.extend_from_slice(&fixture_text());
         data.extend_from_slice(b"tail");
         data
+    }
+
+    /// Раскладка таблицы с двумя строковыми заголовками (PE): путь и
+    /// содержимое лежат в одной записи. Синтетический ELF с такой таблицей
+    /// проверяет разбор независимо от платформы, на которой идут тесты.
+    #[test]
+    fn table_resolver_reads_the_header_layout() {
+        const RODATA_ADDRESS: u64 = 0x2000;
+        const RODATA_OFFSET: usize = 64;
+        let mut ro = Vec::new();
+        let mut path_spans = Vec::new();
+        for template in TEMPLATES {
+            let path = format!("{RESOURCE_PATH}{}.tmpl", template.name);
+            path_spans.push((ro.len(), path.len()));
+            ro.extend_from_slice(path.as_bytes());
+            ro.push(0);
+        }
+        let mut content_spans = Vec::new();
+        for template in TEMPLATES {
+            let length = template.start.len() + 8000 + template.ends[0].len();
+            content_spans.push((ro.len(), length));
+            ro.extend_from_slice(template.start);
+            ro.extend(std::iter::repeat_n(b'x', 8000));
+            ro.extend_from_slice(template.ends[0]);
+        }
+        // Запись PE: [path.ptr, path.len, content.ptr, content.len, hash16].
+        for index in 0..TEMPLATES.len() {
+            let path_address = RODATA_ADDRESS + path_spans[index].0 as u64;
+            let content_address = RODATA_ADDRESS + content_spans[index].0 as u64;
+            ro.extend_from_slice(&path_address.to_le_bytes());
+            ro.extend_from_slice(&(path_spans[index].1 as u64).to_le_bytes());
+            ro.extend_from_slice(&content_address.to_le_bytes());
+            ro.extend_from_slice(&(content_spans[index].1 as u64).to_le_bytes());
+            ro.extend_from_slice(&[0x5a; 16]);
+        }
+        let elf = build_elf(&[], &ro);
+        let table = table_spans(&elf).expect("таблица в раскладке заголовков не разобрана");
+        assert_eq!(table.len(), TEMPLATES.len());
+        for (index, template) in TEMPLATES.iter().enumerate() {
+            let span = table
+                .iter()
+                .find(|span| span.name == template.name)
+                .unwrap();
+            assert_eq!(
+                (span.start, span.end),
+                (
+                    RODATA_OFFSET + content_spans[index].0,
+                    RODATA_OFFSET + content_spans[index].0 + content_spans[index].1
+                ),
+                "{}",
+                template.name
+            );
+        }
+        let patched = plan(&elf, PromptMode::Pi).unwrap();
+        assert_eq!(patched.len(), elf.len());
+        assert_eq!(state_for_data(patched.as_ref()), PromptState::Pi);
     }
 
     #[test]
