@@ -15,7 +15,7 @@
 ## Проверки
 
 ```text
-rustfmt --edition 2024 --check src/main.rs build.rs
+rustup run nightly rustfmt --check src/main.rs build.rs
 cargo test --locked --bin ultimate-antigravity-patcher
 cargo test --locked --test cli
 python tests/verify_cli_profiles.py

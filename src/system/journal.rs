@@ -287,6 +287,24 @@ pub fn read_modified(path: &Path) -> Result<Option<Vec<Vec<u8>>>, String> {
     Ok(Some(snapshots))
 }
 
+/// Тестовая перебазировка: описывает текущий файл новым `modified`, сохраняя
+/// `original`, чтобы воспроизвести состояние после патча прежней версии.
+#[cfg(test)]
+pub(crate) fn rebase_modified(path: &Path, expected: &[u8], modified: &[u8]) -> Result<(), String> {
+    let record_file = record_path(path)?;
+    let bytes = fs::read(&record_file).map_err(|e| e.to_string())?;
+    let mut record = parse_record(&bytes)?;
+    if digest(expected) != record.modified {
+        return Err("Журнал не описывает текущий файл".into());
+    }
+    record.modified = digest(modified);
+    fs::write(
+        &record_file,
+        serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
+}
+
 pub fn verified_original(path: &Path, expected: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let Some(record) = load_record(path)? else {
         return Ok(None);

@@ -13,6 +13,7 @@
 //! сериализация правок, догмы про вёрстку) режим не снимает.
 
 use crate::core::harness::find;
+use object::{Object, ObjectSection};
 use std::borrow::Cow;
 
 /// Полный текст режима pi, адаптированный под инструменты Antigravity.
@@ -151,8 +152,154 @@ const TEMPLATES: &[Template] = &[
 /// Число заменяемых шаблонов: каждый занимает ровно один участок.
 pub(crate) const REPLACED_TEMPLATES: usize = TEMPLATES.len();
 
-/// Участок шаблона в файле: строго по одному вхождению каждого якоря.
-fn locate(data: &[u8], template: &Template) -> Result<(usize, usize), String> {
+/// Путь встроенного шаблона в таблице ресурсов сборки.
+const RESOURCE_PATH: &str =
+    "google3/third_party/jetski/prompt/template_provider/templates/system_prompts/";
+/// Строка таблицы: [8, указатель на путь, указатель на запись]. От указателя
+/// на путь запись лежит на 8 байт дальше, содержимое ресурса — на 24.
+const RECORD_OFFSET: usize = 8;
+const CONTENT_OFFSET: usize = 24;
+const RECORD_SIZE: usize = 48;
+/// Начало шаблона в ресурсе: у artifacts это первый байт, у остальных его
+/// предваряет LINT-комментарий. Больше 256 байт не встречается.
+const MAX_PREFIX: usize = 256;
+
+/// Участок ресурса из таблицы встроенных файлов.
+struct TableSpan {
+    name: &'static str,
+    start: usize,
+    end: usize,
+}
+
+/// Виртуальный адрес → смещение в файле по секциям исполняемого файла.
+fn section_offset(file: &object::File<'_>, address: u64) -> Option<usize> {
+    for section in file.sections() {
+        let Some((offset, length)) = section.file_range() else {
+            continue;
+        };
+        let Some(delta) = address.checked_sub(section.address()) else {
+            continue;
+        };
+        if delta >= section.size() || delta >= length {
+            continue;
+        }
+        return usize::try_from(offset.checked_add(delta)?).ok();
+    }
+    None
+}
+
+/// Смещение в файле → виртуальный адрес по секциям исполняемого файла.
+fn section_address(file: &object::File<'_>, offset: usize) -> Option<u64> {
+    let offset = u64::try_from(offset).ok()?;
+    for section in file.sections() {
+        let Some((start, length)) = section.file_range() else {
+            continue;
+        };
+        let Some(delta) = offset.checked_sub(start) else {
+            continue;
+        };
+        if delta >= length {
+            continue;
+        }
+        return section.address().checked_add(delta);
+    }
+    None
+}
+
+fn read_u64(data: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?))
+}
+
+/// Ресурсы пяти шаблонов по таблице встроенных файлов: начало и записанная
+/// длина. Таблицу создаёт генератор промпта, поэтому она переживает
+/// переписывание последних строк шаблонов между релизами CLI. Если таблица
+/// изменилась, возвращается `None` и работает запасной поиск по якорям.
+fn table_spans(data: &[u8]) -> Option<Vec<TableSpan>> {
+    let file = object::File::parse(data).ok()?;
+    let mut spans = Vec::with_capacity(TEMPLATES.len());
+    for template in TEMPLATES {
+        let path = format!("{RESOURCE_PATH}{}.tmpl", template.name);
+        let path_offset = find(data, path.as_bytes(), 0)?;
+        if find(data, path.as_bytes(), path_offset + 1).is_some() {
+            return None;
+        }
+        let path_address = section_address(&file, path_offset)?;
+        let mut found = None;
+        let mut from = 0;
+        while let Some(reference) = find(data, &path_address.to_le_bytes(), from) {
+            from = reference + 1;
+            let (Some(record_address), Some(content_address)) = (
+                read_u64(data, reference + RECORD_OFFSET),
+                read_u64(data, reference + CONTENT_OFFSET),
+            ) else {
+                continue;
+            };
+            let Some(record_offset) = section_offset(&file, record_address) else {
+                continue;
+            };
+            let Some(record) = data.get(record_offset..record_offset + RECORD_SIZE) else {
+                continue;
+            };
+            let (Some(reserved), Some(length), Some(tail), Some(lines)) = (
+                read_u64(record, 0),
+                read_u64(record, 8),
+                read_u64(record, 32),
+                read_u64(record, 40),
+            ) else {
+                continue;
+            };
+            let Ok(length) = usize::try_from(length) else {
+                continue;
+            };
+            if reserved != 0
+                || tail != 0
+                || lines == 0
+                || length < template.start.len()
+                || length > (1 << 20)
+            {
+                continue;
+            }
+            let Some(start) = section_offset(&file, content_address) else {
+                continue;
+            };
+            let Some(end) = start.checked_add(length) else {
+                continue;
+            };
+            let Some(anchor) = find(data, template.start, start) else {
+                continue;
+            };
+            if end > data.len() || anchor >= end || anchor - start > MAX_PREFIX {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(TableSpan {
+                name: template.name,
+                start,
+                end,
+            });
+        }
+        spans.push(found?);
+    }
+    let mut ordered = spans.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|span| span.start);
+    if ordered.windows(2).any(|pair| pair[0].end > pair[1].start) {
+        return None;
+    }
+    Some(spans)
+}
+
+fn locate_with(
+    table: Option<&[TableSpan]>,
+    data: &[u8],
+    template: &Template,
+) -> Result<(usize, usize), String> {
+    if let Some(span) = table.and_then(|spans| spans.iter().find(|span| span.name == template.name))
+    {
+        return Ok((span.start, span.end));
+    }
+    // Запасной путь: якоря из конкретной редакции шаблона.
     let start = find(data, template.start, 0)
         .ok_or_else(|| format!("шаблон {} не найден в этой версии", template.name))?;
     if find(data, template.start, start + 1).is_some() {
@@ -176,19 +323,36 @@ fn locate(data: &[u8], template: &Template) -> Result<(usize, usize), String> {
     Ok((start, end + anchor.len()))
 }
 
+/// Участок шаблона в файле: строго по одному вхождению каждого якоря.
+fn locate(data: &[u8], template: &Template) -> Result<(usize, usize), String> {
+    let table = table_spans(data);
+    locate_with(table.as_deref(), data, template)
+}
+
+/// Байт, который патч 3.3.1 записал за концом шаблона-носителя (разделитель
+/// data-секции). Пересборка принимает его, чтобы выбор снимался без полного
+/// отката.
+pub(crate) fn legacy_tail(data: &[u8]) -> Option<(usize, usize)> {
+    let host = TEMPLATES.iter().find(|template| template.name == HOST)?;
+    let (_, end) = locate(data, host).ok()?;
+    (end < data.len()).then_some((end, end + 1))
+}
+
 /// Все участки шаблонов; используется проверкой прав инструмента и тестами.
 pub fn span_positions(data: &[u8]) -> Vec<(usize, usize)> {
+    let table = table_spans(data);
     TEMPLATES
         .iter()
-        .filter_map(|template| locate(data, template).ok())
+        .filter_map(|template| locate_with(table.as_deref(), data, template).ok())
         .collect()
 }
 
 /// Исходные шаблоны на месте (файл ещё не в одном из режимов).
 pub fn stock_present(data: &[u8]) -> bool {
+    let table = table_spans(data);
     TEMPLATES
         .iter()
-        .all(|template| locate(data, template).is_ok())
+        .all(|template| locate_with(table.as_deref(), data, template).is_ok())
 }
 
 /// Текст любого режима присутствует в байтах. Быстрая проверка без поиска
@@ -263,9 +427,10 @@ pub fn plan(data: &[u8], mode: PromptMode) -> Result<Cow<'_, [u8]>, String> {
     if prompt.contains("{{") || prompt.contains('\0') {
         return Err("текст режима содержит управляющие последовательности шаблона".into());
     }
+    let table = table_spans(data);
     let mut spans = Vec::with_capacity(TEMPLATES.len());
     for template in TEMPLATES {
-        spans.push((template, locate(data, template)?));
+        spans.push((template, locate_with(table.as_deref(), data, template)?));
     }
     // Участки не должны пересекаться: иначе одна замена испортит другую.
     let mut ordered: Vec<(usize, usize)> = spans.iter().map(|(_, span)| *span).collect();
@@ -493,6 +658,23 @@ mod tests {
             let stock = std::fs::read(&path).unwrap();
             assert!(stock_present(&stock), "{path}: шаблоны не найдены");
             assert_eq!(span_positions(&stock).len(), TEMPLATES.len(), "{path}");
+            let table = table_spans(&stock)
+                .unwrap_or_else(|| panic!("{path}: таблица ресурсов не разобрана"));
+            assert_eq!(
+                table.len(),
+                TEMPLATES.len(),
+                "{path}: не все ресурсы в таблице"
+            );
+            for span in &table {
+                let template = TEMPLATES.iter().find(|t| t.name == span.name).unwrap();
+                let anchor = find(&stock, template.start, span.start).unwrap();
+                assert!(
+                    anchor < span.end && anchor - span.start <= MAX_PREFIX,
+                    "{path}: {} вне ресурса",
+                    span.name
+                );
+            }
+            let host_span = table.iter().find(|span| span.name == HOST).unwrap();
             for (mode, state) in [
                 (PromptMode::Pi, PromptState::Pi),
                 (PromptMode::Clawgod, PromptState::Clawgod),
@@ -500,10 +682,19 @@ mod tests {
                 let patched = plan(&stock, mode).unwrap();
                 assert_eq!(patched.len(), stock.len(), "{path}: размер изменился");
                 assert_eq!(state_for_data(patched.as_ref()), state, "{path}");
-                let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
-                let (start, _) = locate(&stock, host).unwrap();
+                let (start, end) = (host_span.start, host_span.end);
                 let prompt = mode.prompt().unwrap();
                 assert_eq!(&patched[start..start + prompt.len()], prompt.as_bytes());
+                assert_eq!(
+                    patched.get(end - 4..end),
+                    Some(&b"*/}}"[..]),
+                    "{path}: комментарий обрезан"
+                );
+                assert_eq!(
+                    patched.get(end),
+                    stock.get(end),
+                    "{path}: задет байт после ресурса"
+                );
             }
         }
     }

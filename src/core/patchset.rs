@@ -291,6 +291,14 @@ pub(crate) fn rebuild(
     let mut allowed = harness::span_positions(&stock);
     allowed.extend(clawgod::span_positions(&stock));
     allowed.extend(promptmode::span_positions(&stock));
+    // 3.3.1 писал промпт на байт дальше ресурса artifacts: без этого диапазона
+    // выбор не пересобирался бы и требовал полного отката.
+    if matches!(
+        promptmode::state_for_data(current),
+        PromptState::Pi | PromptState::Clawgod
+    ) {
+        allowed.extend(promptmode::legacy_tail(&stock));
+    }
     if let Ok(plan) = patcher::plan_region(&stock, target.kind) {
         allowed.extend(diff_ranges(&stock, &plan.data));
     }
@@ -621,6 +629,41 @@ mod tests {
         assert_eq!(promptmode::state_for_data(&patched), PromptState::Clawgod);
 
         // Снятие возвращает ровно исходные байты.
+        assert!(apply_target(&target, &Selection::default()).unwrap() > 0);
+        assert_eq!(fs::read(&target.path).unwrap(), stock);
+    }
+
+    /// Патч 3.3.1 писал промпт на байт дальше ресурса artifacts (в разделитель
+    /// data-секции). Такой файл должен пересобираться, а не требовать полного
+    /// отката: переполнение входит в известные правки, пока включён режим.
+    #[test]
+    fn legacy_prompt_overrun_byte_is_rebuilt_not_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let stock = build_elf(
+            &region_gate_x64(),
+            &harness_text(Some(&promptmode::fixture_text())),
+        );
+        let target = target(dir.path(), &stock);
+        let pi = Selection {
+            region: true,
+            prompt: PromptMode::Pi,
+            ..Default::default()
+        };
+        apply_target(&target, &pi).unwrap();
+        let patched = fs::read(&target.path).unwrap();
+
+        let (tail, _) = promptmode::legacy_tail(&stock).unwrap();
+        let mut legacy = patched.clone();
+        legacy[tail] = b'Z';
+        assert_ne!(legacy[tail], stock[tail]);
+        fs::write(&target.path, &legacy).unwrap();
+        crate::system::journal::rebase_modified(&target.path, &patched, &legacy).unwrap();
+
+        // Повторный выбор того же режима снимает переполнение, не откатывая всё.
+        assert!(apply_target(&target, &pi).unwrap() > 0);
+        assert_eq!(fs::read(&target.path).unwrap(), patched);
+
+        // Полное снятие возвращает эталон, включая разделитель.
         assert!(apply_target(&target, &Selection::default()).unwrap() > 0);
         assert_eq!(fs::read(&target.path).unwrap(), stock);
     }

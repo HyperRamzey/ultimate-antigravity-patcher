@@ -1,6 +1,6 @@
 # Maintainer: HyperRamzey <hyperramzey@users.noreply.github.com>
 pkgname=ultimate-antigravity-patcher-bin
-pkgver=3.3.2
+pkgver=3.4.0
 pkgrel=1
 pkgdesc="Region bypass and pi-style agent harness patches for Google Antigravity IDE and CLI (No VPN, SmartDNS, clean rollback)"
 arch=('x86_64' 'aarch64')

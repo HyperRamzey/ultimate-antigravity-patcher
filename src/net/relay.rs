@@ -1070,7 +1070,7 @@ mod tests {
                     std::ptr::null_mut(),
                     0,
                 );
-            }
+            };
         }
         receiver.try_recv().unwrap();
         assert!(matches!(

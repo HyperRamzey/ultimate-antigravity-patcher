@@ -824,7 +824,7 @@ mod registry {
                     }
                     unsafe {
                         RegDeleteKeyW(HKCU, wide(path).as_ptr());
-                    }
+                    };
                 }
                 unsafe {
                     RegDeleteKeyW(HKCU, wide(&self.path).as_ptr());
