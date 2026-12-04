@@ -114,10 +114,16 @@ const TEMPLATES: &[Template] = &[
         name: HOST,
         start: b"Artifacts are special ma",
         ends: &[
-            // CLI до 1.5.24.
+            // Старые сборки CLI (проверено на 1.5.20).
             b"They will be persisted.\n",
-            // CLI 1.5.24: последняя строка сокращена, файл оканчивается пустой строкой.
-            b"**Scratch files:** put one-off scripts, temporary data and intermediate outputs in `{{ArtifactDirectoryPath}}/scratch/` (persisted).\n\n",
+            // CLI 1.5.22 и новее (проверено на 1.5.22 и 1.5.24): последняя
+            // строка сокращена. За ней в data-секции идёт
+            // байт-разделитель, который в длину ресурса не входит: загрузчик
+            // читает ровно записанную длину (6720 байт), поэтому якорь обязан
+            // оканчиваться на одном переводе строки. Якорь с двумя переводами
+            // захватывает разделитель, и замена на байт длиннее ресурса
+            // обрезает последний `}` комментария `{{/* ... */}}`.
+            b"**Scratch files:** put one-off scripts, temporary data and intermediate outputs in `{{ArtifactDirectoryPath}}/scratch/` (persisted).\n",
         ],
     },
     Template {
@@ -375,6 +381,51 @@ mod tests {
         let patched = plan(&stock, PromptMode::Clawgod).unwrap();
         assert_eq!(patched.len(), stock.len());
         assert_eq!(state_for_data(patched.as_ref()), PromptState::Clawgod);
+    }
+
+    /// В сборках 1.5.22+ за ресурсом `artifacts` в data-секции идёт байт
+    /// `\n`, не входящий в записанную длину. Якорь с двумя переводами строки
+    /// захватывает его: замена становится на байт длиннее ресурса, загрузчик
+    /// обрезает последний `}`, и Go-шаблон падает на `comment ends before
+    /// closing delimiter`. Регрессия 3.3.1.
+    #[test]
+    fn host_tail_anchor_stops_before_the_blob_separator() {
+        // Текст файла в сборках 1.5.22+, зафиксированный по самому бинарнику:
+        // ровно один перевод строки, затем `\n`-разделитель data-секции.
+        const BLOB_TAIL: &[u8] = b"**Scratch files:** put one-off scripts, temporary data and intermediate outputs in `{{ArtifactDirectoryPath}}/scratch/` (persisted).\n";
+        let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
+        for end in host.ends {
+            assert!(
+                end.ends_with(b"\n") && !end.ends_with(b"\n\n"),
+                "якорь захватывает байт-разделитель: {}",
+                String::from_utf8_lossy(end)
+            );
+        }
+        // Блоб как в сборке: ресурс, затем `\n`-разделитель, затем данные.
+        // Содержимое файла не зависит от выбранного якоря.
+        let mut stock = Vec::new();
+        for template in TEMPLATES {
+            stock.push(b'\x00');
+            stock.extend_from_slice(template.start);
+            stock.extend(std::iter::repeat_n(b'x', 8000));
+            if template.name == HOST {
+                stock.extend_from_slice(BLOB_TAIL);
+                stock.extend_from_slice(b"\n<lexer>");
+            } else {
+                stock.extend_from_slice(template.ends[0]);
+            }
+        }
+        let (start, end) = locate(&stock, host).unwrap();
+        assert_eq!(&stock[end..end + 2], b"\n<");
+        let patched = plan(&stock, PromptMode::Clawgod).unwrap();
+        assert_eq!(patched.len(), stock.len());
+        // Загрузчик читает ровно ресурс: разделитель остаётся за его
+        // границей, а комментарий заканчивается целым `*/}}`.
+        assert_eq!(&patched[end..end + 2], b"\n<");
+        assert!(
+            patched[start..end].ends_with(b"*/}}"),
+            "комментарий обрезан"
+        );
     }
 
     #[test]
