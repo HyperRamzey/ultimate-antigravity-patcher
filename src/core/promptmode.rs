@@ -100,7 +100,9 @@ pub enum PromptState {
 struct Template {
     name: &'static str,
     start: &'static [u8],
-    end: &'static [u8],
+    /// Возможные якоря конца: Google переписывает последнюю строку шаблона
+    /// между релизами CLI, поэтому каждая известная редакция остаётся здесь.
+    ends: &'static [&'static [u8]],
 }
 
 /// Шаблон, в который кладётся полный текст режима. `artifacts.tmpl` — самый
@@ -111,27 +113,32 @@ const TEMPLATES: &[Template] = &[
     Template {
         name: HOST,
         start: b"Artifacts are special ma",
-        end: b"They will be persisted.\n",
+        ends: &[
+            // CLI до 1.5.24.
+            b"They will be persisted.\n",
+            // CLI 1.5.24: последняя строка сокращена, файл оканчивается пустой строкой.
+            b"**Scratch files:** put one-off scripts, temporary data and intermediate outputs in `{{ArtifactDirectoryPath}}/scratch/` (persisted).\n\n",
+        ],
     },
     Template {
         name: "identity",
         start: b"{{- /* LINT.IfChange(ant",
-        end: b":antigravity_identity) */ -}}\n",
+        ends: &[b":antigravity_identity) */ -}}\n"],
     },
     Template {
         name: "guidelines",
         start: b"{{- /*\nThis template file s",
-        end: b"e UI when appropriate).\n",
+        ends: &[b"e UI when appropriate).\n"],
     },
     Template {
         name: "communication_style",
         start: b"{{- /*\nThis template file is used to specify the C",
-        end: b"lashes for paths.{{end}}",
+        ends: &[b"lashes for paths.{{end}}"],
     },
     Template {
         name: "persistent_context",
         start: b"# Persistent Context\n\nYo",
-        end: b"nd you need raw details\n",
+        ends: &[b"nd you need raw details\n"],
     },
 ];
 
@@ -145,12 +152,22 @@ fn locate(data: &[u8], template: &Template) -> Result<(usize, usize), String> {
     if find(data, template.start, start + 1).is_some() {
         return Err(format!("якорь начала {} неоднозначен", template.name));
     }
-    let end = find(data, template.end, start + template.start.len())
-        .ok_or_else(|| format!("конец шаблона {} не найден в этой версии", template.name))?;
-    if find(data, template.end, end + 1).is_some() {
-        return Err(format!("якорь конца {} неоднозначен", template.name));
+    let mut candidate = None;
+    for end in template.ends {
+        let Some(position) = find(data, end, start + template.start.len()) else {
+            continue;
+        };
+        if find(data, end, position + 1).is_some() {
+            return Err(format!("якорь конца {} неоднозначен", template.name));
+        }
+        if candidate.is_some() {
+            return Err(format!("якорь конца {} неоднозначен", template.name));
+        }
+        candidate = Some((position, *end));
     }
-    Ok((start, end + template.end.len()))
+    let (end, anchor) = candidate
+        .ok_or_else(|| format!("конец шаблона {} не найден в этой версии", template.name))?;
+    Ok((start, end + anchor.len()))
 }
 
 /// Все участки шаблонов; используется проверкой прав инструмента и тестами.
@@ -280,7 +297,7 @@ pub(crate) fn fixture_text() -> Vec<u8> {
         data.extend_from_slice(b"\x00");
         data.extend_from_slice(template.start);
         data.extend(std::iter::repeat_n(b'x', 8000));
-        data.extend_from_slice(template.end);
+        data.extend_from_slice(template.ends[0]);
     }
     data
 }
@@ -337,6 +354,29 @@ mod tests {
         );
     }
 
+    /// CLI 1.5.24 переписал последнюю строку шаблона artifacts; альтернативный
+    /// якорь должен находить участок и принимать оба режима.
+    #[test]
+    fn a_reworded_host_tail_still_patches() {
+        let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
+        let mut stock = Vec::new();
+        for template in TEMPLATES {
+            stock.push(b'\x00');
+            stock.extend_from_slice(template.start);
+            stock.extend(std::iter::repeat_n(b'x', 8000));
+            if template.name == HOST {
+                stock.extend_from_slice(template.ends[1]);
+            } else {
+                stock.extend_from_slice(template.ends[0]);
+            }
+        }
+        let (_, end) = locate(&stock, host).unwrap();
+        assert_eq!(&stock[end - host.ends[1].len()..end], host.ends[1]);
+        let patched = plan(&stock, PromptMode::Clawgod).unwrap();
+        assert_eq!(patched.len(), stock.len());
+        assert_eq!(state_for_data(patched.as_ref()), PromptState::Clawgod);
+    }
+
     #[test]
     fn a_legacy_clawgod_patch_is_still_detected() {
         let stock = fixture();
@@ -371,7 +411,7 @@ mod tests {
         let mut stock = fixture();
         let identity = TEMPLATES.iter().find(|t| t.name == "identity").unwrap();
         stock.extend_from_slice(identity.start);
-        stock.extend_from_slice(identity.end);
+        stock.extend_from_slice(identity.ends[0]);
         let error = plan(&stock, PromptMode::Pi).unwrap_err();
         assert!(error.contains("неоднозначен"), "{error}");
     }
