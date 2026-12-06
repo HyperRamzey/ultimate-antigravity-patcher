@@ -151,6 +151,40 @@ fn network_status(
     }
 }
 
+fn ide_display_status(status: &crate::core::detector::SystemComponentsStatus) -> Status {
+    if !status.incomplete_ide_installations.is_empty() {
+        (Tone::Warn, "Переустановите Antigravity IDE")
+    } else if let Some(state) = status.ide_status {
+        component_status(Some(state))
+    } else if !status.ide_installations.is_empty() {
+        (Tone::Ok, "Установлена")
+    } else {
+        (Tone::Muted, "Не найдена")
+    }
+}
+
+fn pi_mode_display(status: Option<crate::core::harness::HarnessState>) -> Status {
+    use crate::core::harness::HarnessState as Hs;
+    match status {
+        Some(Hs::On) => (Tone::Ok, "Включён"),
+        Some(Hs::Off) => (Tone::Muted, "Выключен"),
+        Some(Hs::PartlyOn) => (Tone::Warn, "Частично включён"),
+        Some(Hs::Unknown) => (Tone::Warn, "Нужна проверка"),
+        None => (Tone::Muted, "Не найдено"),
+    }
+}
+
+fn component_status(status: Option<BinaryState>) -> Status {
+    match status {
+        Some(BinaryState::Patched) => (Tone::Ok, "Настроено"),
+        Some(BinaryState::Stock) => (Tone::Warn, "Не настроено"),
+        Some(BinaryState::PartiallyPatched | BinaryState::Unknown) => {
+            (Tone::Warn, "Нужна проверка")
+        }
+        None => (Tone::Muted, "Не найдено"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,39 +340,5 @@ mod tests {
             required_agent_pins(names.iter().copied()),
             crate::net::provider::required_agent_len()
         );
-    }
-}
-
-fn ide_display_status(status: &crate::core::detector::SystemComponentsStatus) -> Status {
-    if !status.incomplete_ide_installations.is_empty() {
-        (Tone::Warn, "Переустановите Antigravity IDE")
-    } else if let Some(state) = status.ide_status {
-        component_status(Some(state))
-    } else if !status.ide_installations.is_empty() {
-        (Tone::Ok, "Установлена")
-    } else {
-        (Tone::Muted, "Не найдена")
-    }
-}
-
-fn pi_mode_display(status: Option<crate::core::harness::HarnessState>) -> Status {
-    use crate::core::harness::HarnessState as Hs;
-    match status {
-        Some(Hs::On) => (Tone::Ok, "Включён"),
-        Some(Hs::Off) => (Tone::Muted, "Выключен"),
-        Some(Hs::PartlyOn) => (Tone::Warn, "Частично включён"),
-        Some(Hs::Unknown) => (Tone::Warn, "Нужна проверка"),
-        None => (Tone::Muted, "Не найдено"),
-    }
-}
-
-fn component_status(status: Option<BinaryState>) -> Status {
-    match status {
-        Some(BinaryState::Patched) => (Tone::Ok, "Настроено"),
-        Some(BinaryState::Stock) => (Tone::Warn, "Не настроено"),
-        Some(BinaryState::PartiallyPatched | BinaryState::Unknown) => {
-            (Tone::Warn, "Нужна проверка")
-        }
-        None => (Tone::Muted, "Не найдено"),
     }
 }

@@ -1159,7 +1159,7 @@ pub fn apply_linux_dns_on_service_start() -> Result<(), String> {
     linux_dns::apply()
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn is_hosts_access_denied(error: &str) -> bool {
     let lower = error.to_lowercase();
     lower.contains("отказано в доступе")
@@ -1379,10 +1379,8 @@ fn remove_dns_configuration(restore_tcp: bool) -> Result<(), String> {
     if let Err(e) = crate::net::doh::restore_system_doh() {
         errors.push(e);
     }
-    if restore_tcp {
-        if let Err(e) = crate::net::socket::restore_current_network_stack() {
-            errors.push(e);
-        }
+    if restore_tcp && let Err(e) = crate::net::socket::restore_current_network_stack() {
+        errors.push(e);
     }
     #[cfg(target_os = "windows")]
     {

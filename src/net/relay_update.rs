@@ -118,11 +118,11 @@ mod tests {
             .map(Setting::capture)
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let staged = (|| {
+        let staged = {
             fs::write(&context, b"replacement context").unwrap();
             fs::write(&new_iface, b"5").unwrap();
             allow_relay_fallback(Err("injected relay start failure".into()), true, true)
-        })();
+        };
         let result = finish_staging(staged, || restore_settings(settings))
             .and_then(|_| fs::write(&nrpt, b"new DNS rules").map_err(|e| e.to_string()));
         assert_eq!(result.unwrap_err(), "injected relay start failure");

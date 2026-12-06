@@ -264,7 +264,7 @@ mod tests {
         let patched = promptmode::plan(&elf, PromptMode::Clawgod).expect("режим clawgod применён");
         assert_eq!(
             promptmode::state_for_data(patched.as_ref()),
-            PromptState::Clawgod
+            PromptState::Applied(PromptMode::Clawgod)
         );
         assert!(
             patched_names(patched.as_ref()).is_empty(),

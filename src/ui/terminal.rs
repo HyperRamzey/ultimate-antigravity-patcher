@@ -114,30 +114,6 @@ impl Drop for Progress {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Steps, fit};
-
-    #[test]
-    fn steps_are_numbered_and_lines_fit_without_wrapping() {
-        let steps = Steps::new(3);
-        assert_eq!(
-            [
-                steps.prefix(),
-                steps.prefix(),
-                steps.prefix(),
-                steps.prefix()
-            ],
-            ["1/3 ", "2/3 ", "3/3 ", "3/3 "]
-        );
-        assert_eq!(Steps::unnumbered().prefix(), "");
-        assert_eq!(fit("Связь", 10), "Связь");
-        let short = fit("проверяем связь 3/4: сервер Gemini", 12);
-        assert_eq!(short.chars().count(), 12);
-        assert!(short.ends_with('…'));
-    }
-}
-
 struct RunningStage {
     running: String,
     done: String,
@@ -285,4 +261,28 @@ pub fn pause() {
     }
     println!();
     prompt("Нажмите Enter для продолжения...");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Steps, fit};
+
+    #[test]
+    fn steps_are_numbered_and_lines_fit_without_wrapping() {
+        let steps = Steps::new(3);
+        assert_eq!(
+            [
+                steps.prefix(),
+                steps.prefix(),
+                steps.prefix(),
+                steps.prefix()
+            ],
+            ["1/3 ", "2/3 ", "3/3 ", "3/3 "]
+        );
+        assert_eq!(Steps::unnumbered().prefix(), "");
+        assert_eq!(fit("Связь", 10), "Связь");
+        let short = fit("проверяем связь 3/4: сервер Gemini", 12);
+        assert_eq!(short.chars().count(), 12);
+        assert!(short.ends_with('…'));
+    }
 }

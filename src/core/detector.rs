@@ -130,7 +130,6 @@ pub struct SystemComponentsStatus {
     /// Состояние Pi-режима (сокращённая обвязка агента) по бинарям IDE и CLI.
     pub pi_mode_status: Option<crate::core::harness::HarnessState>,
     pub asar_version: Option<String>,
-    pub has_installations: bool,
     pub ide_installations: Vec<PathBuf>,
     pub incomplete_ide_installations: Vec<PathBuf>,
     pub cli_launchers: Vec<PathBuf>,
@@ -375,22 +374,21 @@ fn find_installations_with(saved: Vec<PathBuf>) -> Vec<(PathBuf, DiscoverySource
         ];
         for ext_root_str in ext_roots {
             let ext_dir = expand_env_vars(ext_root_str);
-            if ext_dir.is_dir() {
-                if let Ok(entries) = std::fs::read_dir(&ext_dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            let name = path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_lowercase();
-                            if (name.contains("antigravity")
-                                || name.starts_with("google.antigravity"))
-                                && !installs.contains(&path)
-                            {
-                                installs.push(path);
-                            }
+            if ext_dir.is_dir()
+                && let Ok(entries) = std::fs::read_dir(&ext_dir)
+            {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let name = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase();
+                        if (name.contains("antigravity") || name.starts_with("google.antigravity"))
+                            && !installs.contains(&path)
+                        {
+                            installs.push(path);
                         }
                     }
                 }
@@ -489,29 +487,12 @@ fn recover_cli_in_dirs(dirs: &[PathBuf]) -> Result<(), String> {
 }
 
 fn unavailable_cli_search_root(error: &std::io::Error) -> bool {
-    if matches!(
+    matches!(
         error.kind(),
         std::io::ErrorKind::NotFound
             | std::io::ErrorKind::NotADirectory
             | std::io::ErrorKind::InvalidInput
-    ) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{
-            ERROR_BAD_PATHNAME, ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME,
-        };
-        if error.raw_os_error().is_some_and(|code| {
-            matches!(
-                code as u32,
-                ERROR_INVALID_NAME | ERROR_BAD_PATHNAME | ERROR_FILENAME_EXCED_RANGE
-            )
-        }) {
-            return true;
-        }
-    }
-    false
+    )
 }
 
 /// Restore claimed files before target discovery, including an explicit path
@@ -1129,6 +1110,120 @@ fn update_pi_mode_state(
     });
 }
 
+pub fn get_quick_status() -> SystemComponentsStatus {
+    let installs = find_installations();
+    status_for_installations(&installs)
+}
+
+fn status_for_installations(installs: &[PathBuf]) -> SystemComponentsStatus {
+    let mut status = SystemComponentsStatus::default();
+    let mut scanned = std::collections::HashSet::new();
+
+    for inst in installs {
+        let app = if inst.join("Contents").is_dir() {
+            inst.join("Contents/Resources/app")
+        } else {
+            inst.join("resources/app")
+        };
+        // Presence of the installed application is independent of a known patch pattern.
+        let ide_present = inst.join("Antigravity IDE.exe").is_file()
+            || app.join("product.json").is_file()
+            || (inst
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().contains("IDE.app"))
+                && inst.join("Contents/MacOS").is_dir());
+        if ide_present {
+            status.ide_installations.push(inst.clone());
+            if !app.join("package.json").is_file()
+                || !(app.join("out/main.js").is_file()
+                    || app.join("out/vs/code/electron-main/main.js").is_file())
+            {
+                status.incomplete_ide_installations.push(inst.clone());
+            }
+            status.ide_cli_available |= app.join("out/cli.js").is_file();
+        }
+        for name in [
+            "agy.cmd",
+            "agy.ps1",
+            "agy",
+            "antigravity-ide.cmd",
+            "antigravity-ide",
+            "antigravity-cli.cmd",
+            "antigravity-cli.ps1",
+            "antigravity-cli",
+        ] {
+            let launcher = inst.join("bin").join(name);
+            if launcher.is_file() && !native_executable(&launcher) {
+                status.cli_launchers.push(launcher);
+            }
+        }
+        let targets = find_targets_in_path(inst);
+        for t in targets {
+            // A CLI on PATH can also sit under an installation root; scan each
+            // large executable once per status refresh.
+            let canonical = std::fs::canonicalize(&t.path).unwrap_or_else(|_| t.path.clone());
+            if !scanned.insert((canonical, t.kind)) {
+                continue;
+            }
+            // The separate Antigravity app also ships resources/app.asar; an
+            // archive without IDE code says nothing about the IDE.
+            if t.kind == TargetKind::IdeAsar
+                && crate::core::asar::has_ide_entry(&t.path) == Some(false)
+            {
+                continue;
+            }
+            let state = crate::core::patcher::check_target_state(&t);
+            match t.kind {
+                TargetKind::LanguageServer => {
+                    update_component_state(&mut status.core_status, state);
+                }
+                TargetKind::IdeMainJs | TargetKind::IdeAsar => {
+                    update_component_state(&mut status.ide_status, state);
+                }
+                TargetKind::AgyCli => {
+                    update_component_state(&mut status.cli_status, state);
+                }
+            }
+            if crate::core::harness::is_supported_target(t.kind) {
+                let pi_state = crate::core::harness::check_target_state(&t);
+                if pi_state != crate::core::harness::HarnessState::Unknown {
+                    update_pi_mode_state(&mut status.pi_mode_status, pi_state);
+                }
+            }
+        }
+        if status.asar_version.is_none()
+            && let Some(asar) = find_asar_in_path(inst)
+        {
+            status.asar_version = read_asar_package_version(&asar);
+        }
+    }
+
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            for name in [
+                "agy.cmd",
+                "agy.ps1",
+                "agy",
+                "antigravity-ide.cmd",
+                "antigravity-ide",
+                "antigravity-cli.cmd",
+                "antigravity-cli.ps1",
+                "antigravity-cli",
+            ] {
+                let path = dir.join(name);
+                if path.is_file()
+                    && !native_executable(&path)
+                    && !status.cli_launchers.contains(&path)
+                {
+                    status.cli_launchers.push(path);
+                }
+            }
+        }
+    }
+
+    status
+}
+
 #[cfg(test)]
 mod detection_tests {
     use super::*;
@@ -1326,10 +1421,10 @@ mod detection_tests {
         let cli = real.join("agy");
         let original = cli_fixture(true, false);
         pending_fixture(&cli, &original);
-        recover_cli_in_dirs(&[link.clone()]).unwrap();
+        recover_cli_in_dirs(std::slice::from_ref(&link)).unwrap();
         assert_eq!(std::fs::read(&cli).unwrap(), original);
         assert_eq!(
-            cli_files_in_dirs(&[link.clone()]),
+            cli_files_in_dirs(std::slice::from_ref(&link)),
             vec![std::fs::canonicalize(cli).unwrap()]
         );
         #[cfg(unix)]
@@ -1449,7 +1544,7 @@ mod detection_tests {
             let header = serde_json::to_vec(&serde_json::json!({"files": {dir: {"files": {
                 "main.js": {"size": js.len(), "offset": "0"}}}}}))
             .unwrap();
-            let header_size = 8 + (header.len() + 3) / 4 * 4;
+            let header_size = 8 + header.len().div_ceil(4) * 4;
             let mut data = Vec::new();
             for value in [
                 4,
@@ -1651,119 +1746,4 @@ mod detection_tests {
                 .is_symlink()
         );
     }
-}
-
-pub fn get_quick_status() -> SystemComponentsStatus {
-    let installs = find_installations();
-    status_for_installations(&installs)
-}
-
-fn status_for_installations(installs: &[PathBuf]) -> SystemComponentsStatus {
-    let mut status = SystemComponentsStatus::default();
-    status.has_installations = !installs.is_empty();
-    let mut scanned = std::collections::HashSet::new();
-
-    for inst in installs {
-        let app = if inst.join("Contents").is_dir() {
-            inst.join("Contents/Resources/app")
-        } else {
-            inst.join("resources/app")
-        };
-        // Presence of the installed application is independent of a known patch pattern.
-        let ide_present = inst.join("Antigravity IDE.exe").is_file()
-            || app.join("product.json").is_file()
-            || (inst
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().contains("IDE.app"))
-                && inst.join("Contents/MacOS").is_dir());
-        if ide_present {
-            status.ide_installations.push(inst.clone());
-            if !app.join("package.json").is_file()
-                || !(app.join("out/main.js").is_file()
-                    || app.join("out/vs/code/electron-main/main.js").is_file())
-            {
-                status.incomplete_ide_installations.push(inst.clone());
-            }
-            status.ide_cli_available |= app.join("out/cli.js").is_file();
-        }
-        for name in [
-            "agy.cmd",
-            "agy.ps1",
-            "agy",
-            "antigravity-ide.cmd",
-            "antigravity-ide",
-            "antigravity-cli.cmd",
-            "antigravity-cli.ps1",
-            "antigravity-cli",
-        ] {
-            let launcher = inst.join("bin").join(name);
-            if launcher.is_file() && !native_executable(&launcher) {
-                status.cli_launchers.push(launcher);
-            }
-        }
-        let targets = find_targets_in_path(inst);
-        for t in targets {
-            // A CLI on PATH can also sit under an installation root; scan each
-            // large executable once per status refresh.
-            let canonical = std::fs::canonicalize(&t.path).unwrap_or_else(|_| t.path.clone());
-            if !scanned.insert((canonical, t.kind)) {
-                continue;
-            }
-            // The separate Antigravity app also ships resources/app.asar; an
-            // archive without IDE code says nothing about the IDE.
-            if t.kind == TargetKind::IdeAsar
-                && crate::core::asar::has_ide_entry(&t.path) == Some(false)
-            {
-                continue;
-            }
-            let state = crate::core::patcher::check_target_state(&t);
-            match t.kind {
-                TargetKind::LanguageServer => {
-                    update_component_state(&mut status.core_status, state);
-                }
-                TargetKind::IdeMainJs | TargetKind::IdeAsar => {
-                    update_component_state(&mut status.ide_status, state);
-                }
-                TargetKind::AgyCli => {
-                    update_component_state(&mut status.cli_status, state);
-                }
-            }
-            if crate::core::harness::is_supported_target(t.kind) {
-                let pi_state = crate::core::harness::check_target_state(&t);
-                if pi_state != crate::core::harness::HarnessState::Unknown {
-                    update_pi_mode_state(&mut status.pi_mode_status, pi_state);
-                }
-            }
-        }
-        if status.asar_version.is_none() {
-            if let Some(asar) = find_asar_in_path(inst) {
-                status.asar_version = read_asar_package_version(&asar);
-            }
-        }
-    }
-
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            for name in [
-                "agy.cmd",
-                "agy.ps1",
-                "agy",
-                "antigravity-ide.cmd",
-                "antigravity-ide",
-                "antigravity-cli.cmd",
-                "antigravity-cli.ps1",
-                "antigravity-cli",
-            ] {
-                let path = dir.join(name);
-                if path.is_file()
-                    && !native_executable(&path)
-                    && !status.cli_launchers.contains(&path)
-                {
-                    status.cli_launchers.push(path);
-                }
-            }
-        }
-    }
-
-    status
 }

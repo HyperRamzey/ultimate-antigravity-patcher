@@ -150,12 +150,11 @@ fn context() -> Option<Context> {
 }
 
 pub fn directory() -> PathBuf {
-    if crate::system::env::args().any(|arg| arg == crate::system::service::FORWARDER_FLAG) {
-        if let Some(c) = context() {
-            if c.directory.is_absolute() {
-                return c.directory;
-            }
-        }
+    if crate::system::env::args().any(|arg| arg == crate::system::service::FORWARDER_FLAG)
+        && let Some(c) = context()
+        && c.directory.is_absolute()
+    {
+        return c.directory;
     }
     user_root()
 }
@@ -495,8 +494,10 @@ mod tests {
             "custom_udp",
             "current",
         ] {
-            let mut config = Config::default();
-            config.provider_defaults_version = 0;
+            let mut config = Config {
+                provider_defaults_version: 0,
+                ..Default::default()
+            };
             config.doh.truncate(1);
             match edit {
                 "udp_only" => {

@@ -15,7 +15,8 @@
 ## Проверки
 
 ```text
-rustup run nightly rustfmt --check src/main.rs build.rs
+cargo fmt --all --check
+cargo clippy --all-targets
 cargo test --locked --bin ultimate-antigravity-patcher
 cargo test --locked --test cli
 python tests/verify_cli_profiles.py
@@ -25,13 +26,16 @@ python tests/verify_macos_source_bundle.py
 ```
 
 Если под рукой есть официальные сборки, режимы полного промпта проверяются на
-настоящих бинарниках (якоря шаблонов, обе замены, неизменный размер):
+настоящих бинарниках (таблица ресурсов, якоря шаблонов, все шесть режимов,
+перенос длинного текста в хвост):
 
 ```text
 AGY_REAL_WINDOWS=/path/to/cli_windows_x64.exe \
 AGY_REAL_LINUX=/path/to/agy \
-cargo test --locked --bin ultimate-antigravity-patcher \
-  real_builds_accept_both_modes -- --ignored
+AGY_REAL_MACOS=/path/to/antigravity \
+AGY_TAIL_FIXTURES=/path/to/agy,/path/to/cli_windows_x64.exe,/path/to/antigravity \
+cargo test --release --locked --bin ultimate-antigravity-patcher \
+  real_builds -- --ignored
 ```
 
 Проверки официальных CLI меняют только временные копии. Старые сценарии, которые

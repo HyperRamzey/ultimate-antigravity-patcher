@@ -219,10 +219,10 @@ fn settings_paths_for(installs: &[PathBuf]) -> Vec<PathBuf> {
         .filter_map(|p| ide_settings_path(p))
         .collect();
     for folder in ["Antigravity", "Antigravity IDE", "Google Antigravity"] {
-        if let Some(path) = appdata_settings(folder) {
-            if path.exists() {
-                paths.push(path);
-            }
+        if let Some(path) = appdata_settings(folder)
+            && path.exists()
+        {
+            paths.push(path);
         }
     }
     paths.sort();
@@ -376,13 +376,12 @@ fn product_settings_path(install: &Path) -> Option<PathBuf> {
         Regex::new(r#""nameShort"[ \t\r\n]*:[ \t\r\n]*"([^"]+)""#).ok()
     });
     for product in product_candidates {
-        if let Ok(text) = fs::read_to_string(&product) {
-            if let Some(re) = NAME_SHORT.as_ref() {
-                if let Some(cap) = re.captures(&text) {
-                    let name = cap.get(1)?.as_str();
-                    return appdata_settings(name);
-                }
-            }
+        if let Ok(text) = fs::read_to_string(&product)
+            && let Some(re) = NAME_SHORT.as_ref()
+            && let Some(cap) = re.captures(&text)
+        {
+            let name = cap.get(1)?.as_str();
+            return appdata_settings(name);
         }
     }
     None
@@ -394,10 +393,10 @@ fn ide_settings_path(install: &Path) -> Option<PathBuf> {
     }
     let fallbacks = ["Antigravity", "Antigravity IDE", "Google Antigravity"];
     for f in fallbacks {
-        if let Some(p) = appdata_settings(f) {
-            if p.exists() {
-                return Some(p);
-            }
+        if let Some(p) = appdata_settings(f)
+            && p.exists()
+        {
+            return Some(p);
         }
     }
     appdata_settings("Antigravity")
@@ -410,16 +409,14 @@ pub fn apply_ide(install: &Path) -> Result<String, String> {
 }
 
 fn apply_daily_settings(path: &Path) -> Result<String, String> {
-    if let Ok(text) = fs::read_to_string(path) {
-        if let Some(value) = endpoint_value(&text)? {
-            if !value.is_null()
-                && !value
-                    .as_str()
-                    .is_some_and(super::endpoint_env::managed_endpoint)
-            {
-                return Ok("Пользовательский jetski.cloudCodeUrl сохранён".into());
-            }
-        }
+    if let Ok(text) = fs::read_to_string(path)
+        && let Some(value) = endpoint_value(&text)?
+        && !value.is_null()
+        && !value
+            .as_str()
+            .is_some_and(super::endpoint_env::managed_endpoint)
+    {
+        return Ok("Пользовательский jetski.cloudCodeUrl сохранён".into());
     }
     upsert_settings_file(path)
 }
@@ -813,7 +810,6 @@ fn upsert_key(text: &str, key: &str, value: &str) -> Result<String, String> {
         allow_comments: true,
         allow_trailing_commas: true,
         allow_loose_object_property_names: false,
-        ..Default::default()
     };
     let root = CstRootNode::parse(if text.trim().is_empty() { "{}" } else { text }, &options)
         .map_err(|e| format!("settings.json не изменён: {e}"))?;

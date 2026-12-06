@@ -13,15 +13,15 @@ pub const TIMEOUT: Duration = Duration::from_millis(2500);
 static CLIENTS: OnceLock<Mutex<HashMap<String, Client>>> = OnceLock::new();
 
 pub(super) fn invalidate_connections() {
-    if let Some(clients) = CLIENTS.get() {
-        if let Ok(mut clients) = clients.lock() {
-            clients.clear();
-        }
+    if let Some(clients) = CLIENTS.get()
+        && let Ok(mut clients) = clients.lock()
+    {
+        clients.clear();
     }
-    if let Some(preferred) = PREFERRED_BOOTSTRAP.get() {
-        if let Ok(mut preferred) = preferred.lock() {
-            preferred.clear();
-        }
+    if let Some(preferred) = PREFERRED_BOOTSTRAP.get()
+        && let Ok(mut preferred) = preferred.lock()
+    {
+        preferred.clear();
     }
 }
 
@@ -270,11 +270,11 @@ fn race_exchanges(
     };
     // The address that answered last goes first; the rest keep their order.
     let mut queue = provider.bootstrap.clone();
-    if let Some(preferred) = preferred_bootstrap(provider) {
-        if let Some(position) = queue.iter().position(|ip| *ip == preferred) {
-            let preferred = queue.remove(position);
-            queue.insert(0, preferred);
-        }
+    if let Some(preferred) = preferred_bootstrap(provider)
+        && let Some(position) = queue.iter().position(|ip| *ip == preferred)
+    {
+        let preferred = queue.remove(position);
+        queue.insert(0, preferred);
     }
     let mut queue = std::collections::VecDeque::from(queue);
     // When the most recent bootstrap address was started, relative to the race.

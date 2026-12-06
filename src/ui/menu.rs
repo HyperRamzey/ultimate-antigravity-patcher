@@ -6,7 +6,7 @@ use crate::core::detector::{
 use crate::core::harness::{self, HarnessState};
 use crate::core::patcher::{PatchOutcome, patch_target, restore_target};
 use crate::core::patchset;
-use crate::core::promptmode::{self, PromptState};
+use crate::core::promptmode::{self, PromptMode, PromptState};
 use crate::core::v8_cache::clear_ide_v8_caches;
 use crate::diagnostics::attempt::{AttemptOutcome, AttemptRecorder, Operation};
 use crate::net::{NetworkSetup, SetupProgress, SetupStage, apply_dns_rules, remove_dns_rules};
@@ -407,10 +407,10 @@ fn run_file_step(
     let bundle_changed = app_bundle_changed(&results);
     let mut ok = true;
     for (target, result) in results {
-        if let Err(error) = &result {
-            if let Some(recorder) = attempt.as_deref_mut() {
-                recorder.record_error("patch_files", error, Some(target.kind), Some(&target.path));
-            }
+        if let Err(error) = &result
+            && let Some(recorder) = attempt.as_deref_mut()
+        {
+            recorder.record_error("patch_files", error, Some(target.kind), Some(&target.path));
         }
         ok &= print_patch_result(&target, result);
     }
@@ -1012,12 +1012,8 @@ fn targets_in_prompt_mode(targets: &[FoundTarget]) -> Vec<&FoundTarget> {
     targets
         .iter()
         .filter(|target| {
-            std::fs::read(&target.path).is_ok_and(|data| {
-                matches!(
-                    promptmode::state_for_data(&data),
-                    PromptState::Pi | PromptState::Clawgod
-                )
-            })
+            std::fs::read(&target.path)
+                .is_ok_and(|data| promptmode::state_for_data(&data).mode().is_some())
         })
         .collect()
 }
@@ -1212,13 +1208,14 @@ pub fn handle_patch_selection() -> bool {
             println!("      \x1b[90m{}\x1b[0m", item.effect);
         }
         println!(
-            "\n  \x1b[92m[a]\x1b[0m включить все точечные   \x1b[91m[n]\x1b[0m снять все   \x1b[96m[s]\x1b[0m применить   \x1b[90m[0]\x1b[0m назад\n"
+            "\n  \x1b[92m[a]\x1b[0m включить все точечные   \x1b[91m[n]\x1b[0m снять все   \x1b[96m[p]\x1b[0m просмотр изменений   \x1b[96m[s]\x1b[0m применить   \x1b[90m[0]\x1b[0m назад\n"
         );
         let answer = prompt("Действие: ").trim().to_lowercase();
         match answer.as_str() {
             "" | "0" => return ok,
             "a" => selection = full_selection(&items),
             "n" => selection = patchset::Selection::default(),
+            "p" => show_change_preview(&targets, &items, &selection),
             "s" => {
                 ok = apply_selection(&targets, &mut items, &selection);
                 selection = patchset::current_selection(&targets);
@@ -1240,12 +1237,183 @@ pub fn handle_patch_selection() -> bool {
                     }
                 }
                 _ => {
-                    println!("  Нужно число от 1 до {}, либо a, n, s или 0.", items.len());
+                    println!(
+                        "  Нужно число от 1 до {}, либо a, n, p, s или 0.",
+                        items.len()
+                    );
                     std::thread::sleep(std::time::Duration::from_millis(400));
                 }
             },
         }
     }
+}
+
+/// Экран предварительного просмотра: что именно изменится в пунктах и файлах,
+/// если применить текущий набор. Ничего не пишет — пересборка считается в
+/// памяти по тем же правилам, что и применение, поэтому показанное совпадает с
+/// результатом.
+fn show_change_preview(
+    targets: &[FoundTarget],
+    items: &[patchset::Item],
+    selection: &patchset::Selection,
+) {
+    let applied = patchset::current_selection(targets);
+    clear_screen();
+    banner();
+    style::screen_title("ПРОСМОТР ИЗМЕНЕНИЙ: ПРОМПТ И ПАТЧИ");
+    println!("  План применения. Файлы не меняются, пока не выбран пункт [s].\n");
+    println!(
+        "  {} {}",
+        paint(Tone::Accent, "Режим полного промпта:"),
+        promptmode::state_label(PromptState::from_mode(selection.prompt))
+    );
+    if selection.prompt != PromptMode::Off {
+        println!(
+            "  {}",
+            paint(
+                Tone::Muted,
+                "режим заменяет пять поведенческих шаблонов; остальные режимы и точечные пункты снимаются"
+            )
+        );
+    }
+    println!();
+    style::screen_title("ПУНКТЫ");
+    for item in items {
+        if item.state() == patchset::ItemState::Absent {
+            continue;
+        }
+        let change = change_kind(
+            selection_contains(&applied, &item.id),
+            selection_contains(selection, &item.id),
+        );
+        println!(
+            "  {} {:<28} {}",
+            style::mark(change.tone()),
+            item.title,
+            paint(change.tone(), change.label())
+        );
+    }
+    println!();
+    style::screen_title("ФАЙЛЫ");
+    for target in targets {
+        println!(
+            "  {} {}",
+            paint(Tone::Accent, target_label(target)),
+            paint(Tone::Muted, &display_path(&target.path))
+        );
+        let before = match std::fs::read(&target.path) {
+            Ok(before) => before,
+            Err(error) => {
+                println!("    {} {error}", paint(Tone::Error, "не читается:"));
+                continue;
+            }
+        };
+        let rebuilt = match patchset::rebuild(target, &before, selection) {
+            Ok(rebuilt) => rebuilt,
+            Err(error) => {
+                println!("    {} {error}", paint(Tone::Error, "не будет применено:"));
+                continue;
+            }
+        };
+        if rebuilt.data == before {
+            println!("    {}", paint(Tone::Muted, "без изменений"));
+            continue;
+        }
+        let delta = rebuilt.data.len() as i64 - before.len() as i64;
+        println!(
+            "    {} → {} байт ({}{})",
+            grouped(before.len()),
+            grouped(rebuilt.data.len()),
+            if delta < 0 { "−" } else { "+" },
+            grouped(delta.unsigned_abs() as usize)
+        );
+        if delta > 0 {
+            println!(
+                "    {}",
+                paint(
+                    Tone::Accent,
+                    "текст режима переносится в хвост файла: запись ресурса получает новый адрес и длину"
+                )
+            );
+        }
+        if delta < 0 {
+            println!(
+                "    {}",
+                paint(Tone::Warn, "файл короче исходного: проверьте выбор")
+            );
+        }
+        let ranges = patchset::diff_ranges(&before, &rebuilt.data);
+        println!(
+            "    изменяется {} {}",
+            ranges.len(),
+            style::plural(ranges.len() as u64, ["диапазон", "диапазона", "диапазонов"])
+        );
+        for (start, end) in ranges.iter().take(12) {
+            println!(
+                "      {} ({})",
+                paint(Tone::Muted, &format!("{start:#010x}..{end:#010x}")),
+                style::plural((end - start) as u64, ["байт", "байта", "байт"])
+            );
+        }
+        if ranges.len() > 12 {
+            println!(
+                "      {}",
+                paint(Tone::Muted, &format!("… ещё {}", ranges.len() - 12))
+            );
+        }
+    }
+    pause();
+}
+
+/// Что произойдёт с пунктом при применении выбранного набора.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChangeKind {
+    Enable,
+    Disable,
+    KeepOn,
+    KeepOff,
+}
+
+impl ChangeKind {
+    fn tone(self) -> Tone {
+        match self {
+            ChangeKind::Enable => Tone::Ok,
+            ChangeKind::Disable => Tone::Warn,
+            ChangeKind::KeepOn | ChangeKind::KeepOff => Tone::Muted,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            ChangeKind::Enable => "включается",
+            ChangeKind::Disable => "снимается",
+            ChangeKind::KeepOn => "без изменений: включён",
+            ChangeKind::KeepOff => "без изменений: выключен",
+        }
+    }
+}
+
+/// Сравнение текущего и выбранного состояния одного пункта.
+fn change_kind(now: bool, next: bool) -> ChangeKind {
+    match (now, next) {
+        (false, true) => ChangeKind::Enable,
+        (true, false) => ChangeKind::Disable,
+        (true, true) => ChangeKind::KeepOn,
+        (false, false) => ChangeKind::KeepOff,
+    }
+}
+
+/// Число с разделителями разрядов: 1249709 → 1 249 709.
+fn grouped(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// Точечные пункты недоступны, пока выбран режим полного промпта: включение
@@ -1882,20 +2050,9 @@ pub fn handle_rollback() -> bool {
         return false;
     }
     let mut problems = Vec::new();
-    match remove_dns_rules() {
-        Err(error) => {
-            attempt.record_error("network", &error, None, None);
-            problems.push(("Не удалось вернуть настройки подключения", error));
-        }
-        Ok(()) => {
-            #[cfg(windows)]
-            if let Err(error) = crate::net::windows_connect::disable() {
-                attempt.record_error("network", &error, None, None);
-                problems.push(("Не удалось отключить резервный канал", error));
-            }
-            #[cfg(windows)]
-            crate::system::windows_connect_launch::remove_retired_browser_profile();
-        }
+    if let Err(error) = remove_dns_rules() {
+        attempt.record_error("network", &error, None, None);
+        problems.push(("Не удалось вернуть настройки подключения", error));
     }
     progress.finish(problems.is_empty());
     drop(progress);
@@ -2086,6 +2243,27 @@ mod tests {
     /// Пункты clawgod проходят через тот же экран, что и пункты Pi: отмечаются
     /// по одному, снимаются повторным выбором и попадают в «включить все».
     #[test]
+    fn the_preview_names_every_transition() {
+        assert_eq!(change_kind(false, true), ChangeKind::Enable);
+        assert_eq!(change_kind(true, false), ChangeKind::Disable);
+        assert_eq!(change_kind(true, true), ChangeKind::KeepOn);
+        assert_eq!(change_kind(false, false), ChangeKind::KeepOff);
+        // Снимаемые пункты показываются предупреждением, включаемые — успехом.
+        assert_eq!(ChangeKind::Disable.tone(), Tone::Warn);
+        assert_eq!(ChangeKind::Enable.tone(), Tone::Ok);
+        assert_ne!(ChangeKind::KeepOn.tone(), Tone::Error);
+    }
+
+    #[test]
+    fn the_preview_groups_thousands() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1000), "1 000");
+        assert_eq!(grouped(1_249_709), "1 249 709");
+        assert_eq!(grouped(123_456_789), "123 456 789");
+    }
+
+    #[test]
     fn clawgod_items_are_toggled_like_pi_items() {
         let id = patchset::ItemId::Clawgod("captcha");
         let mut selection = patchset::Selection::default();
@@ -2125,11 +2303,13 @@ mod tests {
             kind: crate::core::detector::TargetKind::LanguageServer,
             name: "language_server".into(),
         };
-        let mut selection = patchset::Selection::default();
-        selection.pi = harness::declared_patches()
-            .iter()
-            .map(|patch| patch.name)
-            .collect();
+        let mut selection = patchset::Selection {
+            pi: harness::declared_patches()
+                .iter()
+                .map(|patch| patch.name)
+                .collect(),
+            ..Default::default()
+        };
         let clawgod_names: std::collections::BTreeSet<&'static str> =
             ["access_control", "captcha"].into_iter().collect();
         selection.clawgod = clawgod_names.clone();

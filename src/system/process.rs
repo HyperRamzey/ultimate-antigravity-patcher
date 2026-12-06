@@ -644,10 +644,9 @@ fn parse_ss_owners(text: &str, address: std::net::Ipv4Addr, port: u16) -> Vec<St
             if let Some(label) = pid
                 .filter(|pid| *pid != std::process::id())
                 .and_then(|pid| owner_label(name, pid))
+                && !owners.contains(&label)
             {
-                if !owners.contains(&label) {
-                    owners.push(label);
-                }
+                owners.push(label);
             }
         }
     }

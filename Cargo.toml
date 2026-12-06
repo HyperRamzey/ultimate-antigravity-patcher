@@ -1,10 +1,8 @@
-cargo-features = ["unstable-editions"]
-
 [package]
 name = "ultimate-antigravity-patcher"
 version = "3.4.0"
-edition = "future"
-rust-version = "1.102"
+edition = "2024"
+rust-version = "1.89"
 resolver = "3"
 authors = ["Ultimate Antigravity Patcher Contributors", "Antigravity Contributors"]
 license = "MIT"

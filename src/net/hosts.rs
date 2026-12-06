@@ -273,6 +273,77 @@ fn strip_block(text: &[u8]) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
+#[cfg(windows)]
+struct ReadOnlyGuard<'a> {
+    path: &'a Path,
+    was_readonly: bool,
+    cleared: bool,
+}
+
+#[cfg(windows)]
+impl<'a> ReadOnlyGuard<'a> {
+    fn acquire(path: &'a Path) -> Self {
+        let was_readonly = fs::metadata(path)
+            .map(|meta| meta.permissions().readonly())
+            .unwrap_or(false);
+        let cleared = if was_readonly {
+            fs::metadata(path).ok().is_some_and(|meta| {
+                let mut perms = meta.permissions();
+                perms.set_readonly(false);
+                fs::set_permissions(path, perms).is_ok()
+            })
+        } else {
+            false
+        };
+        Self {
+            path,
+            was_readonly,
+            cleared,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ReadOnlyGuard<'_> {
+    fn drop(&mut self) {
+        if self.cleared {
+            if let Ok(meta) = fs::metadata(self.path) {
+                let mut perms = meta.permissions();
+                perms.set_readonly(true);
+                let _ = fs::set_permissions(self.path, perms);
+            }
+        }
+    }
+}
+
+fn safe_write_hosts(path: &Path, _expected: &[u8], data: &[u8]) -> Result<(), String> {
+    let current = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && _expected.is_empty() => vec![],
+        Err(e) => return Err(e.to_string()),
+    };
+    if current != _expected {
+        return Err("hosts изменён другой программой; повторите операцию".into());
+    }
+    #[cfg(windows)]
+    let readonly = ReadOnlyGuard::acquire(path);
+    let result = crate::system::fs_utils::robust_write_file(path, data);
+    #[cfg(windows)]
+    if let Err(atomic_error) = result {
+        return write_hosts_in_place(path, _expected, data).map_err(|e| {
+            let note = if readonly.was_readonly && !readonly.cleared {
+                " (обнаружен атрибут «только чтение», снять не удалось)"
+            } else if readonly.was_readonly {
+                " (на файле был атрибут «только чтение»)"
+            } else {
+                ""
+            };
+            format!("{atomic_error}. Обновление hosts на месте: {e}{note}")
+        });
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,77 +597,6 @@ mod tests {
             vec!["aicode.googleapis.com"]
         );
     }
-}
-
-#[cfg(windows)]
-struct ReadOnlyGuard<'a> {
-    path: &'a Path,
-    was_readonly: bool,
-    cleared: bool,
-}
-
-#[cfg(windows)]
-impl<'a> ReadOnlyGuard<'a> {
-    fn acquire(path: &'a Path) -> Self {
-        let was_readonly = fs::metadata(path)
-            .map(|meta| meta.permissions().readonly())
-            .unwrap_or(false);
-        let cleared = if was_readonly {
-            fs::metadata(path).ok().is_some_and(|meta| {
-                let mut perms = meta.permissions();
-                perms.set_readonly(false);
-                fs::set_permissions(path, perms).is_ok()
-            })
-        } else {
-            false
-        };
-        Self {
-            path,
-            was_readonly,
-            cleared,
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for ReadOnlyGuard<'_> {
-    fn drop(&mut self) {
-        if self.cleared {
-            if let Ok(meta) = fs::metadata(self.path) {
-                let mut perms = meta.permissions();
-                perms.set_readonly(true);
-                let _ = fs::set_permissions(self.path, perms);
-            }
-        }
-    }
-}
-
-fn safe_write_hosts(path: &Path, _expected: &[u8], data: &[u8]) -> Result<(), String> {
-    let current = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && _expected.is_empty() => vec![],
-        Err(e) => return Err(e.to_string()),
-    };
-    if current != _expected {
-        return Err("hosts изменён другой программой; повторите операцию".into());
-    }
-    #[cfg(windows)]
-    let readonly = ReadOnlyGuard::acquire(path);
-    let result = crate::system::fs_utils::robust_write_file(path, data);
-    #[cfg(windows)]
-    if let Err(atomic_error) = result {
-        return write_hosts_in_place(path, _expected, data).map_err(|e| {
-            let note = if readonly.was_readonly && !readonly.cleared {
-                " (обнаружен атрибут «только чтение», снять не удалось)"
-            } else if readonly.was_readonly {
-                " (на файле был атрибут «только чтение»)"
-            } else {
-                ""
-            };
-            format!("{atomic_error}. Обновление hosts на месте: {e}{note}")
-        });
-    }
-    result
 }
 
 /// Windows can allow writing hosts while denying replacement of its directory

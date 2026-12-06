@@ -327,10 +327,10 @@ fn parse_lsof(
                     .parse::<u32>()
                     .map_err(|_| "Некорректный PID в выводе lsof")?,
             );
-        } else if let Some(name) = line.strip_prefix('c') {
-            if let Some(pid) = pid.take() {
-                result.push(format!("{name} (PID {pid})"));
-            }
+        } else if let Some(name) = line.strip_prefix('c')
+            && let Some(pid) = pid.take()
+        {
+            result.push(format!("{name} (PID {pid})"));
         }
     }
     if !stdout.trim().is_empty() && result.is_empty() {
@@ -621,7 +621,10 @@ mod mac_lock_tests {
             assert!(super::parse_lsof(Some(0), "unparseable", warnings, &paths).is_err());
             let link = target.path().with_extension("link");
             std::os::unix::fs::symlink("/run/user/1000/doc/agy", &link).unwrap();
-            assert!(!super::linux_lsof_stderr_is_safe(warnings, &[link.clone()]));
+            assert!(!super::linux_lsof_stderr_is_safe(
+                warnings,
+                std::slice::from_ref(&link)
+            ));
             std::fs::remove_file(link).unwrap();
         }
         #[cfg(not(target_os = "linux"))]

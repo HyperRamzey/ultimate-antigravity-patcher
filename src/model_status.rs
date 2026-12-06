@@ -128,10 +128,10 @@ fn local_offset() -> time::UtcOffset {
     {
         let epoch = time::OffsetDateTime::now_utc().unix_timestamp() as libc::time_t;
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        if !unsafe { libc::localtime_r(&epoch, &mut tm) }.is_null() {
-            if let Ok(offset) = time::UtcOffset::from_whole_seconds(tm.tm_gmtoff as i32) {
-                return offset;
-            }
+        if !unsafe { libc::localtime_r(&epoch, &mut tm) }.is_null()
+            && let Ok(offset) = time::UtcOffset::from_whole_seconds(tm.tm_gmtoff as i32)
+        {
+            return offset;
         }
     }
     time::UtcOffset::UTC
@@ -503,9 +503,11 @@ mod tests {
     #[test]
     fn rotation_chronology_privacy_and_disabled_config() {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = crate::net::config::Config::default();
-        config.log_roots = vec![dir.path().into()];
-        config.watch_region_errors = false;
+        let config = crate::net::config::Config {
+            log_roots: vec![dir.path().into()],
+            watch_region_errors: false,
+            ..Default::default()
+        };
         let disabled = from_config(&config);
         assert_eq!(disabled.state, State::Disabled);
         assert_eq!(disabled.files_checked, 0);

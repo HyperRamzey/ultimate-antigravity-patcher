@@ -270,11 +270,11 @@ pub(super) fn discover_agent(
                     _ => None,
                 })
                 .collect();
-            if !new_routes.is_empty() {
-                if let Err(error) = prepare_routes(&new_routes) {
-                    progress(Detail(&format!("– {host} · маршруты для повтора: {error}")));
-                    return Err(failure);
-                }
+            if !new_routes.is_empty()
+                && let Err(error) = prepare_routes(&new_routes)
+            {
+                progress(Detail(&format!("– {host} · маршруты для повтора: {error}")));
+                return Err(failure);
             }
             let candidates: Vec<_> = known.into_iter().chain(fresh).take(32).collect();
             progress(Working(&format!(

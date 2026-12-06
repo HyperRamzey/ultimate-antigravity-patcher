@@ -170,7 +170,7 @@ mod tests {
         let header =
             serde_json::to_vec(&serde_json::json!({"files":{"out":{"files":{"main.js":node}}}}))
                 .unwrap();
-        let header_size = 8 + (header.len() + 3) / 4 * 4;
+        let header_size = 8 + header.len().div_ceil(4) * 4;
         let mut data = Vec::new();
         for value in [
             4,

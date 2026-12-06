@@ -135,10 +135,10 @@ impl Shutdown {
                     self.requested.insert(identity, now);
                     actions.push((process.clone(), Signal::Terminate));
                 }
-                Some(requested) if now.saturating_sub(*requested) >= grace => {
-                    if self.forced.insert(identity) {
-                        actions.push((process.clone(), Signal::Kill));
-                    }
+                Some(requested)
+                    if now.saturating_sub(*requested) >= grace && self.forced.insert(identity) =>
+                {
+                    actions.push((process.clone(), Signal::Kill));
                 }
                 _ => {}
             }
@@ -334,13 +334,23 @@ mod tests {
         let grace = Duration::from_secs(3);
         assert_eq!(
             shutdown
-                .actions(&[first.clone()], &protected, Duration::ZERO, grace)
+                .actions(
+                    std::slice::from_ref(&first),
+                    &protected,
+                    Duration::ZERO,
+                    grace
+                )
                 .unwrap(),
             vec![(first.clone(), Signal::Terminate)]
         );
         assert!(
             shutdown
-                .actions(&[first.clone()], &protected, Duration::from_secs(2), grace)
+                .actions(
+                    std::slice::from_ref(&first),
+                    &protected,
+                    Duration::from_secs(2),
+                    grace
+                )
                 .unwrap()
                 .is_empty()
         );
@@ -372,7 +382,7 @@ mod tests {
         assert_eq!(
             shutdown
                 .actions(
-                    &[late_helper.clone()],
+                    std::slice::from_ref(&late_helper),
                     &protected,
                     Duration::from_secs(6),
                     grace
@@ -391,7 +401,12 @@ mod tests {
         let mut shutdown = Shutdown::default();
         let grace = Duration::from_secs(3);
         shutdown
-            .actions(&[original.clone()], &HashSet::new(), Duration::ZERO, grace)
+            .actions(
+                std::slice::from_ref(&original),
+                &HashSet::new(),
+                Duration::ZERO,
+                grace,
+            )
             .unwrap();
         assert_eq!(
             shutdown

@@ -6,12 +6,16 @@
 
 use super::rank::RankedHost;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
+#[cfg(windows)]
+use std::net::ToSocketAddrs;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 const DNS_BUDGET: Duration = Duration::from_secs(3);
 // Include thread startup and trust-store overhead in the outer deadline.
+#[cfg(windows)]
 const HTTP_BUDGET: Duration =
     super::health::PROBE_BUDGET.saturating_add(Duration::from_millis(500));
 
@@ -23,6 +27,7 @@ pub fn require_agent_pins(required: &[String], ranked: &[RankedHost]) -> Result<
 /// Verify all required hosts in parallel, with one shared budget per phase.
 /// DNS worker threads may outlive a timed-out platform lookup; the caller never
 /// joins them, and at most the three allowlisted agent hosts can start a lookup.
+#[cfg(windows)]
 pub fn verify_agent_pins(required: &[String], ranked: &[RankedHost]) -> Result<(), String> {
     let pins = selected_pins(required, ranked)?;
     verify_with(

@@ -227,23 +227,21 @@ fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value 
             "resources/app/package.json",
             "Contents/Resources/app/package.json",
         ] {
-            if let Ok(bytes) = read_limited(&root.join(relative), MAX_TEXT) {
-                if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                    if let Some(v) = value["version"].as_str().and_then(version_text) {
-                        versions.insert(v);
-                    }
-                }
+            if let Ok(bytes) = read_limited(&root.join(relative), MAX_TEXT)
+                && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+                && let Some(v) = value["version"].as_str().and_then(version_text)
+            {
+                versions.insert(v);
             }
         }
         // Read App/IDE version directly from app.asar so Antigravity App's
         // version is preserved even when its non-IDE archive is not a patch target.
-        if let Some(asar) = detector::find_asar_in_path(&root) {
-            if let Some(v) = crate::core::asar::read_asar_package_version(&asar)
+        if let Some(asar) = detector::find_asar_in_path(&root)
+            && let Some(v) = crate::core::asar::read_asar_package_version(&asar)
                 .as_deref()
                 .and_then(version_text)
-            {
-                versions.insert(v);
-            }
+        {
+            versions.insert(v);
         }
         let mut targets = Vec::new();
         for target in detector::find_targets_in_path(&root).into_iter().take(32) {
@@ -258,13 +256,13 @@ fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value 
             }
             let size = fs::metadata(&target.path).ok().map(|m| m.len());
             let inspected = size.is_some_and(|n| n <= MAX_TARGET_INSPECT_BYTES);
-            if inspected && target.kind == detector::TargetKind::IdeAsar {
-                if let Some(v) = crate::core::asar::read_asar_package_version(&target.path)
+            if inspected
+                && target.kind == detector::TargetKind::IdeAsar
+                && let Some(v) = crate::core::asar::read_asar_package_version(&target.path)
                     .as_deref()
                     .and_then(version_text)
-                {
-                    versions.insert(v);
-                }
+            {
+                versions.insert(v);
             }
             let inspection = inspected.then(|| patcher::inspect_target(&target));
             let state = match &inspection {
@@ -309,12 +307,11 @@ fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value 
                 if let Some(name) = attempt::safe_file_name(&target.path) {
                     entry.insert("file_name".into(), json!(name));
                 }
-                if inspected {
-                    if let Some(digest) =
+                if inspected
+                    && let Some(digest) =
                         sha256_limited(&target.path, MAX_TARGET_INSPECT_BYTES as usize)
-                    {
-                        entry.insert("sha256".into(), json!(digest));
-                    }
+                {
+                    entry.insert("sha256".into(), json!(digest));
                 }
                 if let Some(info) = &inspection {
                     if let Some(profile) = info.profile {
@@ -462,10 +459,8 @@ fn finalize_service_check(service: &mut Value, dns_port: &mut Value, health_port
     let dns_raw_ok = dns_port["status"].as_str() == Some("responding");
     let health_ok = health_port["status"].as_str() == Some("responding");
     let foreign_dns = dns_raw_ok && (!health_ok || has_non_public_answer(dns_port));
-    if foreign_dns {
-        if let Some(dns_map) = dns_port.as_object_mut() {
-            dns_map.insert("status".into(), json!("foreign_dns"));
-        }
+    if foreign_dns && let Some(dns_map) = dns_port.as_object_mut() {
+        dns_map.insert("status".into(), json!("foreign_dns"));
     }
 
     let Some(map) = service.as_object_mut() else {

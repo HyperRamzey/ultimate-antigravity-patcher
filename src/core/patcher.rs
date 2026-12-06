@@ -3,7 +3,7 @@ use crate::core::{
     detector::{FoundTarget, TargetKind},
     harness::{self, HarnessState},
     opcodes::*,
-    promptmode::{self, PromptMode, PromptState},
+    promptmode::{self, PromptMode},
 };
 use crate::system::journal;
 use object::{Architecture, Object, ObjectSection, SectionKind};
@@ -254,19 +254,17 @@ fn preserve_directives(
         }
         return;
     }
-    if pi_was_on {
-        if let Ok(directives) = harness::plan(&plan.data) {
-            plan.changes += directives.changes;
-            let data = directives.data.into_owned();
-            plan.data = Cow::Owned(data);
-        }
+    if pi_was_on && let Ok(directives) = harness::plan(&plan.data) {
+        plan.changes += directives.changes;
+        let data = directives.data.into_owned();
+        plan.data = Cow::Owned(data);
     }
-    if !clawgod_was_on.is_empty() {
-        if let Ok(directives) = clawgod::plan_selected(&plan.data, clawgod_was_on) {
-            plan.changes += directives.changes;
-            let data = directives.data.into_owned();
-            plan.data = Cow::Owned(data);
-        }
+    if !clawgod_was_on.is_empty()
+        && let Ok(directives) = clawgod::plan_selected(&plan.data, clawgod_was_on)
+    {
+        plan.changes += directives.changes;
+        let data = directives.data.into_owned();
+        plan.data = Cow::Owned(data);
     }
 }
 
@@ -780,32 +778,31 @@ enum Scan<'a> {
 }
 
 fn scan(data: &[u8], kind: TargetKind, mode: Mode) -> Scan<'_> {
-    if kind == TargetKind::AgyCli {
-        if let Ok(file) = object::File::parse(data) {
-            if file.architecture() == Architecture::X86_64 {
-                return match x64_cli_gates_in(&file, data) {
-                    Ok(Some(gates))
-                        if gates
-                            .iter()
-                            .any(|(_, state)| *state == X64GateState::Legacy) =>
-                    {
-                        Scan::LegacyX64V1
-                    }
-                    Ok(Some(gates))
-                        if gates
-                            .iter()
-                            .any(|(_, state)| *state == X64GateState::Patched)
-                            && x64_backend_cli_gate_in(&file, data, &gates)
-                                .is_ok_and(|gate| gate.is_some()) =>
-                    {
-                        Scan::LegacyX64Diagnostic
-                    }
-                    Ok(Some(gates)) => Scan::Plan(plan_x64_cli(&file, data, false, gates, mode)),
-                    Ok(None) => Scan::Plan(plan_mode(data, kind, mode)),
-                    Err(error) => Scan::Plan(Err(error)),
-                };
+    if kind == TargetKind::AgyCli
+        && let Ok(file) = object::File::parse(data)
+        && file.architecture() == Architecture::X86_64
+    {
+        return match x64_cli_gates_in(&file, data) {
+            Ok(Some(gates))
+                if gates
+                    .iter()
+                    .any(|(_, state)| *state == X64GateState::Legacy) =>
+            {
+                Scan::LegacyX64V1
             }
-        }
+            Ok(Some(gates))
+                if gates
+                    .iter()
+                    .any(|(_, state)| *state == X64GateState::Patched)
+                    && x64_backend_cli_gate_in(&file, data, &gates)
+                        .is_ok_and(|gate| gate.is_some()) =>
+            {
+                Scan::LegacyX64Diagnostic
+            }
+            Ok(Some(gates)) => Scan::Plan(plan_x64_cli(&file, data, false, gates, mode)),
+            Ok(None) => Scan::Plan(plan_mode(data, kind, mode)),
+            Err(error) => Scan::Plan(Err(error)),
+        };
     }
     Scan::Plan(plan_mode(data, kind, mode))
 }
@@ -849,12 +846,11 @@ fn forget_cached_states() {
 pub fn check_target_state(target: &FoundTarget) -> BinaryState {
     let key = (target.path.clone(), target.kind);
     let before = file_stamp(&target.path);
-    if let (Some(stamp), Ok(cache)) = (before, STATES.lock()) {
-        if let Some((cached, state)) = cache.as_ref().and_then(|c| c.get(&key)) {
-            if *cached == stamp {
-                return *state;
-            }
-        }
+    if let (Some(stamp), Ok(cache)) = (before, STATES.lock())
+        && let Some((cached, state)) = cache.as_ref().and_then(|c| c.get(&key))
+        && *cached == stamp
+    {
+        return *state;
     }
     // A read error (for example a file briefly locked by the IDE or an
     // updater) is reported as Unknown but never cached: the next refresh
@@ -864,14 +860,14 @@ pub fn check_target_state(target: &FoundTarget) -> BinaryState {
     };
     let state = state_for_data(&data, target.kind);
     // A file replaced during the scan is not cached under either stamp.
-    if let Some(stamp) = before.filter(|stamp| file_stamp(&target.path) == Some(*stamp)) {
-        if let Ok(mut cache) = STATES.lock() {
-            let cache = cache.get_or_insert_with(HashMap::new);
-            if cache.len() >= 64 {
-                cache.clear();
-            }
-            cache.insert(key, (stamp, state));
+    if let Some(stamp) = before.filter(|stamp| file_stamp(&target.path) == Some(*stamp))
+        && let Ok(mut cache) = STATES.lock()
+    {
+        let cache = cache.get_or_insert_with(HashMap::new);
+        if cache.len() >= 64 {
+            cache.clear();
         }
+        cache.insert(key, (stamp, state));
     }
     state
 }
@@ -1311,11 +1307,7 @@ fn patch_target_locked(target: &FoundTarget) -> Result<PatchOutcome, String> {
             harness::state_for_data(&before),
             HarnessState::On | HarnessState::PartlyOn
         );
-        let prompt_was_on = match promptmode::state_for_data(&before) {
-            PromptState::Pi => Some(PromptMode::Pi),
-            PromptState::Clawgod => Some(PromptMode::Clawgod),
-            _ => None,
-        };
+        let prompt_was_on = promptmode::state_for_data(&before).mode();
         let clawgod_was_on = clawgod::patched_names(&before);
         ensure_file_closed(&target.path)?;
         #[cfg(target_os = "macos")]
@@ -3020,7 +3012,10 @@ mod tests {
             Some(PromptMode::Clawgod),
             &BTreeSet::new(),
         );
-        assert_eq!(promptmode::state_for_data(&plan.data), PromptState::Clawgod);
+        assert_eq!(
+            promptmode::state_for_data(&plan.data),
+            PromptState::Applied(PromptMode::Clawgod)
+        );
         assert_eq!(plan.data.len(), stock.len(), "размер файла изменён");
         assert_eq!(plan.changes, 1 + promptmode::REPLACED_TEMPLATES);
     }

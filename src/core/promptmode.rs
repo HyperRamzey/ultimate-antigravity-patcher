@@ -5,21 +5,36 @@
 //! шаблонов пустым комментарием Go-шаблона, а полный текст режима кладёт в
 //! `artifacts.tmpl`, который отрисовывается в каждом собранном промпте.
 //!
-//! Все замены длина-сохраняющие: размер файла не меняется, строка-шаблон
-//! остаётся валидной, а `{{/* ... */}}` не выводит ничего. Машинный код не
-//! затрагивается. Служебные разделы (MCP-серверы, субагенты, skills,
-//! транскрипты, batch-вызовы) описывают возможности обвязки и остаются на
-//! месте. Директивы вне этих шаблонов (выбор инструмента, запрет shell,
-//! сериализация правок, догмы про вёрстку) режим не снимает.
+//! Текст, который помещается в участок носителя, пишется на месте
+//! длина-сохраняюще: размер файла не меняется, строка-шаблон остаётся валидной,
+//! а `{{/* ... */}}` не выводит ничего. Режимы, которые в участок не влезают,
+//! дописываются в новый mapped-хвост файла (`crate::core::image`), и только
+//! запись ресурса получает новый адрес и длину. Машинный код не затрагивается
+//! ни в одном из случаев; журнал возвращает исходные байты вместе с прежней
+//! длиной файла.
+//!
+//! Служебные разделы (MCP-серверы, субагенты, skills, транскрипты, batch-вызовы)
+//! описывают возможности обвязки и остаются на месте. Директивы вне этих
+//! шаблонов (выбор инструмента, запрет shell, сериализация правок, догмы про
+//! вёрстку) режим не снимает.
 
 use crate::core::harness::find;
-use object::{Object, ObjectSection};
+use crate::core::image;
+use object::{Object, ObjectSection, ObjectSegment};
 use std::borrow::Cow;
 
 /// Полный текст режима pi, адаптированный под инструменты Antigravity.
 pub const PI_PROMPT: &str = include_str!("../../assets/prompts/pi.txt");
 /// Полный текст режима clawgod, адаптированный под инструменты Antigravity.
 pub const CLAWGOD_PROMPT: &str = include_str!("../../assets/prompts/clawgod.txt");
+/// Полный текст режима root-argon.
+pub const ROOT_ARGON_PROMPT: &str = include_str!("../../assets/prompts/root-argon.txt");
+/// Полный текст режима root-carbon.
+pub const ROOT_CARBON_PROMPT: &str = include_str!("../../assets/prompts/root-carbon.txt");
+/// Полный текст режима root-neon.
+pub const ROOT_NEON_PROMPT: &str = include_str!("../../assets/prompts/root-neon.txt");
+/// Полный текст режима root-hydrogen.
+pub const ROOT_HYDROGEN_PROMPT: &str = include_str!("../../assets/prompts/root-hydrogen.txt");
 
 const PI_MARKER: &[u8] = b"You are pi, a coding assistant running inside Antigravity";
 /// Identity line of the clawgod mode. It must not claim to be another vendor's
@@ -31,22 +46,49 @@ const CLAWGOD_MARKER: &[u8] = b"You are a coding agent running inside Antigravit
 /// so the selection screen can see and revert them.
 const CLAWGOD_LEGACY_MARKER: &[u8] =
     b"You are a Claude agent, built on Anthropic's Claude Agent SDK.";
+/// Первая содержательная строка root-пресетов. Каждый маркер уникален, поэтому
+/// состояние определяется по любому из них, а одновременное присутствие двух
+/// маркеров означает испорченный файл, а не выбранный режим.
+const ARGON_MARKER: &[u8] =
+    b"This document is the operating policy in force for this workspace and session";
+const CARBON_MARKER: &[u8] = b"You are Gemini 4 Carbon, developed by Google DeepMind";
+const NEON_MARKER: &[u8] =
+    b"I'm an experienced developer who works on game reverse engineering and game tooling";
+const HYDROGEN_MARKER: &[u8] = b"You are Gemini 4 Hydrogen, developed by Google DeepMind";
 
 /// Выбранный режим полного промпта. `Off` — исходный промпт Antigravity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub enum PromptMode {
     #[default]
     Off,
     Pi,
     Clawgod,
+    Argon,
+    Carbon,
+    Neon,
+    Hydrogen,
 }
 
 impl PromptMode {
+    /// Все режимы в порядке выбора. Одновременно действует ровно один.
+    pub const ALL: [PromptMode; 6] = [
+        PromptMode::Pi,
+        PromptMode::Clawgod,
+        PromptMode::Argon,
+        PromptMode::Carbon,
+        PromptMode::Neon,
+        PromptMode::Hydrogen,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             PromptMode::Off => "off",
             PromptMode::Pi => "pi",
             PromptMode::Clawgod => "clawgod",
+            PromptMode::Argon => "root-argon",
+            PromptMode::Carbon => "root-carbon",
+            PromptMode::Neon => "root-neon",
+            PromptMode::Hydrogen => "root-hydrogen",
         }
     }
 
@@ -55,6 +97,10 @@ impl PromptMode {
             PromptMode::Off => "Исходный промпт",
             PromptMode::Pi => "Промпт pi",
             PromptMode::Clawgod => "Промпт clawgod",
+            PromptMode::Argon => "Root-режим Argon",
+            PromptMode::Carbon => "Root-режим Carbon",
+            PromptMode::Neon => "Root-режим Neon",
+            PromptMode::Hydrogen => "Root-режим Hydrogen",
         }
     }
 
@@ -67,14 +113,45 @@ impl PromptMode {
             PromptMode::Clawgod => {
                 "пять поведенческих шаблонов заменяются промптом clawgod (Claude Code) с агентским циклом под инструменты Antigravity"
             }
+            PromptMode::Argon => {
+                "пять поведенческих шаблонов заменяются root-пресетом Argon (Operating Policy)"
+            }
+            PromptMode::Carbon => {
+                "пять поведенческих шаблонов заменяются root-пресетом Carbon (Content Guidelines)"
+            }
+            PromptMode::Neon => {
+                "пять поведенческих шаблонов заменяются root-пресетом Neon (профиль разработчика)"
+            }
+            PromptMode::Hydrogen => {
+                "пять поведенческих шаблонов заменяются root-пресетом Hydrogen (Content Guidelines)"
+            }
         }
     }
 
-    fn prompt(self) -> Option<&'static str> {
+    /// Полный текст режима. `Off` своего текста не имеет.
+    pub fn prompt(self) -> Option<&'static str> {
         match self {
             PromptMode::Off => None,
             PromptMode::Pi => Some(PI_PROMPT),
             PromptMode::Clawgod => Some(CLAWGOD_PROMPT),
+            PromptMode::Argon => Some(ROOT_ARGON_PROMPT),
+            PromptMode::Carbon => Some(ROOT_CARBON_PROMPT),
+            PromptMode::Neon => Some(ROOT_NEON_PROMPT),
+            PromptMode::Hydrogen => Some(ROOT_HYDROGEN_PROMPT),
+        }
+    }
+
+    /// Строки, по которым режим опознаётся в файле. У clawgod их две: сборки
+    /// прежних версий начинали промпт с чужой identity-строки.
+    pub fn markers(self) -> &'static [&'static [u8]] {
+        match self {
+            PromptMode::Off => &[],
+            PromptMode::Pi => &[PI_MARKER],
+            PromptMode::Clawgod => &[CLAWGOD_MARKER, CLAWGOD_LEGACY_MARKER],
+            PromptMode::Argon => &[ARGON_MARKER],
+            PromptMode::Carbon => &[CARBON_MARKER],
+            PromptMode::Neon => &[NEON_MARKER],
+            PromptMode::Hydrogen => &[HYDROGEN_MARKER],
         }
     }
 }
@@ -84,12 +161,29 @@ impl PromptMode {
 pub enum PromptState {
     /// Исходные шаблоны Antigravity на месте.
     Stock,
-    /// Уже включён режим pi.
-    Pi,
-    /// Уже включён режим clawgod.
-    Clawgod,
+    /// Уже включён один из режимов.
+    Applied(PromptMode),
     /// Ни исходных якорей, ни маркеров режима: версия не поддерживается.
     Unknown,
+}
+
+impl PromptState {
+    /// Включённый режим, если он есть.
+    pub fn mode(self) -> Option<PromptMode> {
+        match self {
+            PromptState::Applied(mode) => Some(mode),
+            PromptState::Stock | PromptState::Unknown => None,
+        }
+    }
+
+    /// Состояние, соответствующее выбранному режиму.
+    pub fn from_mode(mode: PromptMode) -> PromptState {
+        if mode == PromptMode::Off {
+            PromptState::Stock
+        } else {
+            PromptState::Applied(mode)
+        }
+    }
 }
 
 /// Шаблон системного промпта: якорь начала и (включая) якорь конца.
@@ -117,7 +211,7 @@ const TEMPLATES: &[Template] = &[
         ends: &[
             // Старые сборки CLI (проверено на 1.5.20).
             b"They will be persisted.\n",
-            // CLI 1.5.22 и новее (проверено на 1.5.22 и 1.5.24): последняя
+            // CLI 1.5.22 и новее (проверено на 1.5.22 … 1.5.25): последняя
             // строка сокращена. За ней в data-секции идёт
             // байт-разделитель, который в длину ресурса не входит: загрузчик
             // читает ровно записанную длину (6720 байт), поэтому якорь обязан
@@ -163,12 +257,28 @@ const RECORD_SIZE: usize = 48;
 /// Начало шаблона в ресурсе: у artifacts это первый байт, у остальных его
 /// предваряет LINT-комментарий. Больше 256 байт не встречается.
 const MAX_PREFIX: usize = 256;
+/// Предел разумной длины ресурса: защита от мусора в таблице.
+const MAX_RESOURCE: usize = 1 << 20;
 
-/// Участок ресурса из таблицы встроенных файлов.
-struct TableSpan {
+/// Где лежит адрес ресурса: в описанной секции или в дописанном хвосте файла.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Section,
+    Tail,
+}
+
+/// Запись таблицы встроенных файлов: участок ресурса и поля, которые его
+/// описывают. Поля нужны, чтобы перенести ресурс в хвост файла.
+#[derive(Clone, Copy)]
+struct Entry {
     name: &'static str,
-    start: usize,
-    end: usize,
+    /// Текущий участок ресурса в файле.
+    span: (usize, usize),
+    /// Смещение поля «указатель на содержимое».
+    content_field: usize,
+    /// Смещение поля «длина содержимого» в записи.
+    length_field: usize,
+    place: Place,
 }
 
 /// Виртуальный адрес → смещение в файле по секциям исполняемого файла.
@@ -186,6 +296,37 @@ fn section_offset(file: &object::File<'_>, address: u64) -> Option<usize> {
         return usize::try_from(offset.checked_add(delta)?).ok();
     }
     None
+}
+
+/// Виртуальный адрес → смещение в файле по отображаемым сегментам. Нужен для
+/// дописанного хвоста: он лежит в сегменте, но ни в одной секции.
+fn segment_offset(file: &object::File<'_>, address: u64) -> Option<usize> {
+    for segment in file.segments() {
+        let (offset, length) = segment.file_range();
+        let Some(delta) = address.checked_sub(segment.address()) else {
+            continue;
+        };
+        if delta >= segment.size() || delta >= length {
+            continue;
+        }
+        return usize::try_from(offset.checked_add(delta)?).ok();
+    }
+    None
+}
+
+/// Виртуальный адрес → смещение в файле и признак дописанного хвоста.
+fn resolve(file: &object::File<'_>, address: u64) -> Option<(usize, Place)> {
+    if let Some(offset) = section_offset(file, address) {
+        return Some((offset, Place::Section));
+    }
+    Some((segment_offset(file, address)?, Place::Tail))
+}
+
+/// Виртуальный адрес → смещение в файле. Используется проверкой копирования в
+/// хвост: она подтверждает, что заголовок контейнера отображает эти байты.
+#[cfg(test)]
+pub(crate) fn image_offset(file: &object::File<'_>, address: u64) -> Option<usize> {
+    Some(resolve(file, address)?.0)
 }
 
 /// Смещение в файле → виртуальный адрес по секциям исполняемого файла.
@@ -218,7 +359,7 @@ fn checked_span(
     start: usize,
     length: usize,
 ) -> Option<(usize, usize)> {
-    if length < template.start.len() || length > (1 << 20) {
+    if length < template.start.len() || length > MAX_RESOURCE {
         return None;
     }
     let end = start.checked_add(length)?;
@@ -229,28 +370,89 @@ fn checked_span(
     (anchor < end && anchor - start <= MAX_PREFIX).then_some((start, end))
 }
 
-/// Кандидат участка по одной ссылке на путь. Раскладок две: общая запись из
+/// Участок уже заменён пустым комментарием Go-шаблона той же длины.
+fn blanked(data: &[u8], start: usize, end: usize) -> bool {
+    let Some(slot) = data.get(start..end) else {
+        return false;
+    };
+    slot.len() >= 8
+        && slot.starts_with(b"{{/*")
+        && slot.ends_with(b"*/}}")
+        && slot[4..slot.len() - 4].iter().all(|byte| *byte == b' ')
+}
+
+/// Запись по адресу содержимого: обычный участок или дописанный хвост.
+///
+/// У хвоста нет якоря шаблона (там лежит полный текст режима), поэтому его
+/// признаком служит сам адрес: он вне всех секций и внутри mapped-сегмента.
+fn entry_at(
+    file: &object::File<'_>,
+    data: &[u8],
+    template: &Template,
+    address: u64,
+    length: usize,
+    content_field: usize,
+    length_field: usize,
+) -> Option<Entry> {
+    let (start, place) = resolve(file, address)?;
+    let end = start.checked_add(length)?;
+    if length == 0 || length > MAX_RESOURCE || end > data.len() {
+        return None;
+    }
+    let span = match place {
+        // Уже заменённый шаблон якоря не содержит: его участок узнаётся по
+        // пустому комментарию той же длины. Так пересборка из пропатченного
+        // файла продолжает видеть все пять ресурсов.
+        Place::Section => checked_span(data, template, start, length)
+            .or_else(|| blanked(data, start, end).then_some((start, end)))?,
+        // Дописанный хвост: длина и адрес подтверждают запись, а содержимое
+        // обязано быть непустым (нулевой участок — это не наш текст).
+        Place::Tail => {
+            if data.get(start..end)?.iter().all(|byte| *byte == 0) {
+                return None;
+            }
+            (start, end)
+        }
+    };
+    Some(Entry {
+        name: template.name,
+        span,
+        content_field,
+        length_field,
+        place,
+    })
+}
+
+/// Запись таблицы по одной ссылке на путь. Раскладок две: общая запись из
 /// двух строковых заголовков (PE) и пара строк «путь, содержимое» (ELF и
 /// Mach-O), где указатель содержимого лежит в следующей строке.
-fn candidate_span(
+fn candidate_entry(
     file: &object::File<'_>,
     data: &[u8],
     template: &Template,
     path_length: usize,
     reference: usize,
-) -> Option<(usize, usize)> {
+) -> Option<Entry> {
     // PE: [path.ptr, path.len, content.ptr, content.len, hash16].
     if read_u64(data, reference + 8) == Some(path_length as u64) {
-        let start = section_offset(file, read_u64(data, reference + 16)?)?;
+        let address = read_u64(data, reference + 16)?;
         let length = usize::try_from(read_u64(data, reference + 24)?).ok()?;
-        if let Some(span) = checked_span(data, template, start, length) {
-            return Some(span);
+        if let Some(entry) = entry_at(
+            file,
+            data,
+            template,
+            address,
+            length,
+            reference + 16,
+            reference + 24,
+        ) {
+            return Some(entry);
         }
     }
     // ELF/Mach-O: [8, path.ptr, record.ptr]; содержимое — второй элемент
     // следующей строки (через 24 байта).
-    let record = section_offset(file, read_u64(data, reference + RECORD_OFFSET)?)?;
-    let record = data.get(record..record + RECORD_SIZE)?;
+    let record_at = resolve(file, read_u64(data, reference + RECORD_OFFSET)?)?.0;
+    let record = data.get(record_at..record_at + RECORD_SIZE)?;
     let (Some(reserved), Some(length), Some(tail), Some(lines)) = (
         read_u64(record, 0),
         read_u64(record, 8),
@@ -263,17 +465,25 @@ fn candidate_span(
         return None;
     }
     let length = usize::try_from(length).ok()?;
-    let start = section_offset(file, read_u64(data, reference + CONTENT_OFFSET)?)?;
-    checked_span(data, template, start, length)
+    let address = read_u64(data, reference + CONTENT_OFFSET)?;
+    entry_at(
+        file,
+        data,
+        template,
+        address,
+        length,
+        reference + CONTENT_OFFSET,
+        record_at + 8,
+    )
 }
 
-/// Ресурсы пяти шаблонов по таблице встроенных файлов: начало и записанная
-/// длина. Таблицу создаёт генератор промпта, поэтому она переживает
-/// переписывание последних строк шаблонов между релизами CLI. Если таблица
-/// изменилась, возвращается `None` и работает запасной поиск по якорям.
-fn table_spans(data: &[u8]) -> Option<Vec<TableSpan>> {
+/// Ресурсы пяти шаблонов по таблице встроенных файлов. Таблицу создаёт
+/// генератор промпта, поэтому она переживает переписывание последних строк
+/// шаблонов между релизами CLI. Если таблица изменилась, возвращается `None` и
+/// работает запасной поиск по якорям.
+fn table_entries(data: &[u8]) -> Option<Vec<Entry>> {
     let file = object::File::parse(data).ok()?;
-    let mut spans = Vec::with_capacity(TEMPLATES.len());
+    let mut entries = Vec::with_capacity(TEMPLATES.len());
     for template in TEMPLATES {
         let path = format!("{RESOURCE_PATH}{}.tmpl", template.name);
         let path_offset = find(data, path.as_bytes(), 0)?;
@@ -285,37 +495,35 @@ fn table_spans(data: &[u8]) -> Option<Vec<TableSpan>> {
         let mut from = 0;
         while let Some(reference) = find(data, &path_address.to_le_bytes(), from) {
             from = reference + 1;
-            let Some((start, end)) = candidate_span(&file, data, template, path.len(), reference)
-            else {
+            let Some(entry) = candidate_entry(&file, data, template, path.len(), reference) else {
                 continue;
             };
             if found.is_some() {
                 return None;
             }
-            found = Some(TableSpan {
-                name: template.name,
-                start,
-                end,
-            });
+            found = Some(entry);
         }
-        spans.push(found?);
+        entries.push(found?);
     }
-    let mut ordered = spans.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|span| span.start);
-    if ordered.windows(2).any(|pair| pair[0].end > pair[1].start) {
+    let mut ordered = entries.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|entry| entry.span.0);
+    if ordered
+        .windows(2)
+        .any(|pair| pair[0].span.1 > pair[1].span.0)
+    {
         return None;
     }
-    Some(spans)
+    Some(entries)
 }
 
 fn locate_with(
-    table: Option<&[TableSpan]>,
+    table: Option<&[Entry]>,
     data: &[u8],
     template: &Template,
 ) -> Result<(usize, usize), String> {
-    if let Some(span) = table.and_then(|spans| spans.iter().find(|span| span.name == template.name))
+    if let Some(entry) = table.and_then(|entries| entries.iter().find(|e| e.name == template.name))
     {
-        return Ok((span.start, span.end));
+        return Ok(entry.span);
     }
     // Запасной путь: якоря из конкретной редакции шаблона.
     let start = find(data, template.start, 0)
@@ -343,8 +551,12 @@ fn locate_with(
 
 /// Участок шаблона в файле: строго по одному вхождению каждого якоря.
 fn locate(data: &[u8], template: &Template) -> Result<(usize, usize), String> {
-    let table = table_spans(data);
+    let table = table_entries(data);
     locate_with(table.as_deref(), data, template)
+}
+
+fn host(entries: &[Entry]) -> Option<&Entry> {
+    entries.iter().find(|entry| entry.name == HOST)
 }
 
 /// Байт, который патч 3.3.1 записал за концом шаблона-носителя (разделитель
@@ -358,45 +570,50 @@ pub(crate) fn legacy_tail(data: &[u8]) -> Option<(usize, usize)> {
 
 /// Все участки шаблонов; используется проверкой прав инструмента и тестами.
 pub fn span_positions(data: &[u8]) -> Vec<(usize, usize)> {
-    let table = table_spans(data);
+    let table = table_entries(data);
     TEMPLATES
         .iter()
         .filter_map(|template| locate_with(table.as_deref(), data, template).ok())
         .collect()
 }
 
-/// Исходные шаблоны на месте (файл ещё не в одном из режимов).
+/// Исходные шаблоны на месте (файл ещё не в одном из режимов). Кроме участка
+/// проверяется якорь: дописанный хвост участком считается, но исходным
+/// шаблоном — нет.
 pub fn stock_present(data: &[u8]) -> bool {
-    let table = table_spans(data);
-    TEMPLATES
-        .iter()
-        .all(|template| locate_with(table.as_deref(), data, template).is_ok())
+    let table = table_entries(data);
+    TEMPLATES.iter().all(|template| {
+        let Ok((start, end)) = locate_with(table.as_deref(), data, template) else {
+            return false;
+        };
+        find(data, template.start, start).is_some_and(|anchor| anchor < end)
+    })
 }
 
-/// Текст любого режима присутствует в байтах. Быстрая проверка без поиска
+/// Режим, текст которого присутствует в байтах. Быстрая проверка без поиска
 /// шаблонных якорей; ею пользуется инвентаризация соседних директив.
-fn clawgod_present(data: &[u8]) -> bool {
-    find(data, CLAWGOD_MARKER, 0).is_some() || find(data, CLAWGOD_LEGACY_MARKER, 0).is_some()
+fn modes_present(data: &[u8]) -> Vec<PromptMode> {
+    PromptMode::ALL
+        .into_iter()
+        .filter(|mode| {
+            mode.markers()
+                .iter()
+                .any(|marker| find(data, marker, 0).is_some())
+        })
+        .collect()
 }
 
 pub(crate) fn mode_text_present(data: &[u8]) -> bool {
-    find(data, PI_MARKER, 0).is_some() || clawgod_present(data)
+    !modes_present(data).is_empty()
 }
 
 pub fn state_for_data(data: &[u8]) -> PromptState {
-    let pi = find(data, PI_MARKER, 0).is_some();
-    let clawgod = clawgod_present(data);
-    match (pi, clawgod) {
-        (true, false) => PromptState::Pi,
-        (false, true) => PromptState::Clawgod,
-        (true, true) => PromptState::Unknown,
-        (false, false) => {
-            if stock_present(data) {
-                PromptState::Stock
-            } else {
-                PromptState::Unknown
-            }
-        }
+    match modes_present(data) {
+        modes if modes.len() == 1 => PromptState::Applied(modes[0]),
+        // Два маркера сразу означают испорченный файл, а не выбранный режим.
+        modes if modes.len() > 1 => PromptState::Unknown,
+        _ if stock_present(data) => PromptState::Stock,
+        _ => PromptState::Unknown,
     }
 }
 
@@ -409,8 +626,13 @@ pub fn state_for_path(path: &std::path::Path) -> Option<PromptState> {
 pub fn state_label(state: PromptState) -> &'static str {
     match state {
         PromptState::Stock => "выключен",
-        PromptState::Pi => "включён: pi",
-        PromptState::Clawgod => "включён: clawgod",
+        PromptState::Applied(PromptMode::Pi) => "включён: pi",
+        PromptState::Applied(PromptMode::Clawgod) => "включён: clawgod",
+        PromptState::Applied(PromptMode::Argon) => "включён: root-argon",
+        PromptState::Applied(PromptMode::Carbon) => "включён: root-carbon",
+        PromptState::Applied(PromptMode::Neon) => "включён: root-neon",
+        PromptState::Applied(PromptMode::Hydrogen) => "включён: root-hydrogen",
+        PromptState::Applied(PromptMode::Off) => "выключен",
         PromptState::Unknown => "нужна проверка",
     }
 }
@@ -434,7 +656,49 @@ fn padded(text: &[u8], len: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Ёмкость хвоста: самый длинный текст режима вместе с комментарием-дополнением.
+/// Хвост выделяется сразу на неё, поэтому переключение между режимами не растит
+/// файл повторно.
+pub(crate) fn tail_reserve() -> usize {
+    PromptMode::ALL
+        .into_iter()
+        .filter_map(|mode| mode.prompt())
+        .map(|prompt| prompt.len() + 8)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Перенесённый режим лежит в хвосте файла целиком: запись ресурса указывает
+/// на хвост, длина совпадает с записанным текстом, и текст начинается с самого
+/// промпта. Проверка нужна записи: рост файла допустим только вместе с ней.
+pub(crate) fn tail_holds(data: &[u8], mode: PromptMode) -> bool {
+    let Some(prompt) = mode.prompt() else {
+        return false;
+    };
+    let Some(entries) = table_entries(data) else {
+        return false;
+    };
+    let Some(entry) = host(&entries) else {
+        return false;
+    };
+    entry.place == Place::Tail
+        && entry.span.1 == data.len()
+        && entry.span.1 - entry.span.0 == tail_reserve()
+        && data
+            .get(entry.span.0..entry.span.0 + prompt.len())
+            .is_some_and(|span| span == prompt.as_bytes())
+        && data
+            .get(entry.span.1 - 4..entry.span.1)
+            .is_some_and(|tail| tail == b"*/}}")
+}
+
 /// План замены: исходные байты не меняются, возвращается копия с шаблонами.
+///
+/// Текст, помещающийся в участок носителя, пишется на месте и не меняет длину
+/// файла. Более длинный текст дописывается в хвост файла: запись ресурса
+/// получает новый адрес и длину, поэтому загрузчик читает полный текст без
+/// обрезки. Хвост выделяется с запасом и переиспользуется, пока в него
+/// помещается следующий режим.
 pub fn plan(data: &[u8], mode: PromptMode) -> Result<Cow<'_, [u8]>, String> {
     if mode == PromptMode::Off {
         return Ok(Cow::Borrowed(data));
@@ -442,13 +706,13 @@ pub fn plan(data: &[u8], mode: PromptMode) -> Result<Cow<'_, [u8]>, String> {
     let prompt = mode
         .prompt()
         .ok_or_else(|| "режим промпта не выбран".to_string())?;
-    if prompt.contains("{{") || prompt.contains('\0') {
+    if prompt.is_empty() || prompt.contains("{{") || prompt.contains('\0') {
         return Err("текст режима содержит управляющие последовательности шаблона".into());
     }
-    let table = table_spans(data);
+    let entries = table_entries(data);
     let mut spans = Vec::with_capacity(TEMPLATES.len());
     for template in TEMPLATES {
-        spans.push((template, locate_with(table.as_deref(), data, template)?));
+        spans.push((template, locate_with(entries.as_deref(), data, template)?));
     }
     // Участки не должны пересекаться: иначе одна замена испортит другую.
     let mut ordered: Vec<(usize, usize)> = spans.iter().map(|(_, span)| *span).collect();
@@ -456,25 +720,57 @@ pub fn plan(data: &[u8], mode: PromptMode) -> Result<Cow<'_, [u8]>, String> {
     if ordered.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err("участки шаблонов промпта перекрываются".into());
     }
-    let host = spans
-        .iter()
-        .find(|(template, _)| template.name == HOST)
-        .map(|(_, span)| *span)
-        .ok_or("шаблон-носитель промпта не найден")?;
-    let body = padded(prompt.as_bytes(), host.1 - host.0)?;
+    let host_entry = entries.as_deref().and_then(host).copied();
+    let host_span = host_entry.map(|entry| entry.span).unwrap_or_else(|| {
+        spans
+            .iter()
+            .find(|(template, _)| template.name == HOST)
+            .map(|(_, span)| *span)
+            .unwrap_or_default()
+    });
     let mut output = data.to_vec();
     for (template, (start, end)) in &spans {
-        let replacement = if template.name == HOST {
-            body.clone()
-        } else {
-            padded(b"", end - start)?
-        };
-        let slot = output
+        if template.name == HOST {
+            continue;
+        }
+        output
             .get_mut(*start..*end)
-            .ok_or("Шаблон выходит за пределы секции")?;
-        slot.copy_from_slice(&replacement);
+            .ok_or("Шаблон выходит за пределы секции")?
+            .copy_from_slice(&padded(b"", end - start)?);
     }
+    let capacity = host_span.1 - host_span.0;
+    if prompt.len() + 8 <= capacity {
+        // Текст помещается в текущий участок: длина файла не меняется.
+        let body = padded(prompt.as_bytes(), capacity)?;
+        output
+            .get_mut(host_span.0..host_span.1)
+            .ok_or("Шаблон выходит за пределы секции")?
+            .copy_from_slice(&body);
+        return Ok(Cow::Owned(output));
+    }
+    let entry = host_entry.ok_or_else(|| {
+        format!(
+            "текст режима ({} байт) не помещается в участок {capacity} байт, а таблица ресурсов не разобрана",
+            prompt.len()
+        )
+    })?;
+    // Хвост выделяется с запасом: следующий режим, скорее всего, влезет в него.
+    let reserve = tail_reserve().max(prompt.len() + 8);
+    let appended = image::append_mapped(&output, &padded(prompt.as_bytes(), reserve)?)?;
+    output = appended.data;
+    write_field(&mut output, entry.content_field, appended.va)?;
+    write_field(&mut output, entry.length_field, reserve as u64)?;
     Ok(Cow::Owned(output))
+}
+
+/// Запись 8-байтового поля в план. Поле адреса — 64-битное; длина ресурса
+/// тоже 64-битная, поэтому ширина одна.
+fn write_field(output: &mut [u8], at: usize, value: u64) -> Result<(), String> {
+    output
+        .get_mut(at..at + 8)
+        .ok_or("поле записи вне файла")?
+        .copy_from_slice(&value.to_le_bytes());
+    Ok(())
 }
 
 /// Синтетические шаблоны с якорями реального файла; для тестов этого и
@@ -494,7 +790,7 @@ pub(crate) fn fixture_text() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::harness::fixture::build_elf;
+    use crate::core::harness::fixture::{build_elf, build_elf_with_segment};
 
     fn fixture() -> Vec<u8> {
         let mut data = b"header:".to_vec();
@@ -503,60 +799,78 @@ mod tests {
         data
     }
 
-    /// Раскладка таблицы с двумя строковыми заголовками (PE): путь и
-    /// содержимое лежат в одной записи. Синтетический ELF с такой таблицей
-    /// проверяет разбор независимо от платформы, на которой идут тесты.
-    #[test]
-    fn table_resolver_reads_the_header_layout() {
+    fn host_span_of(data: &[u8]) -> (usize, usize) {
+        let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
+        locate(data, host).unwrap()
+    }
+
+    /// Ресурсы в раскладке заголовков (PE): путь и содержимое лежат в одной
+    /// записи. Возвращает файл и участки содержимого вместе с их смещением в
+    /// `.rodata`. Синтетический ELF проверяет разбор независимо от платформы,
+    /// на которой идут тесты. С `segment` файл получает read-only сегмент до
+    /// конца файла — так он принимает перенос текста в хвост.
+    fn fixture_with_table(segment: bool) -> (Vec<u8>, Vec<(usize, usize)>) {
         const RODATA_ADDRESS: u64 = 0x2000;
-        const RODATA_OFFSET: usize = 64;
         let mut ro = Vec::new();
-        let mut path_spans = Vec::new();
+        let mut paths = Vec::new();
         for template in TEMPLATES {
             let path = format!("{RESOURCE_PATH}{}.tmpl", template.name);
-            path_spans.push((ro.len(), path.len()));
+            paths.push((ro.len(), path.len()));
             ro.extend_from_slice(path.as_bytes());
             ro.push(0);
         }
-        let mut content_spans = Vec::new();
+        let mut contents = Vec::new();
         for template in TEMPLATES {
             let length = template.start.len() + 8000 + template.ends[0].len();
-            content_spans.push((ro.len(), length));
+            contents.push((ro.len(), length));
             ro.extend_from_slice(template.start);
             ro.extend(std::iter::repeat_n(b'x', 8000));
             ro.extend_from_slice(template.ends[0]);
         }
         // Запись PE: [path.ptr, path.len, content.ptr, content.len, hash16].
         for index in 0..TEMPLATES.len() {
-            let path_address = RODATA_ADDRESS + path_spans[index].0 as u64;
-            let content_address = RODATA_ADDRESS + content_spans[index].0 as u64;
+            let path_address = RODATA_ADDRESS + paths[index].0 as u64;
+            let content_address = RODATA_ADDRESS + contents[index].0 as u64;
             ro.extend_from_slice(&path_address.to_le_bytes());
-            ro.extend_from_slice(&(path_spans[index].1 as u64).to_le_bytes());
+            ro.extend_from_slice(&(paths[index].1 as u64).to_le_bytes());
             ro.extend_from_slice(&content_address.to_le_bytes());
-            ro.extend_from_slice(&(content_spans[index].1 as u64).to_le_bytes());
+            ro.extend_from_slice(&(contents[index].1 as u64).to_le_bytes());
             ro.extend_from_slice(&[0x5a; 16]);
         }
-        let elf = build_elf(&[], &ro);
-        let table = table_spans(&elf).expect("таблица в раскладке заголовков не разобрана");
+        let elf = if segment {
+            build_elf_with_segment(&[], &ro)
+        } else {
+            build_elf(&[], &ro)
+        };
+        (elf, contents)
+    }
+
+    #[test]
+    fn table_resolver_reads_the_header_layout() {
+        const RODATA_OFFSET: usize = 64;
+        let (elf, contents) = fixture_with_table(false);
+        let table = table_entries(&elf).expect("таблица в раскладке заголовков не разобрана");
         assert_eq!(table.len(), TEMPLATES.len());
         for (index, template) in TEMPLATES.iter().enumerate() {
-            let span = table
-                .iter()
-                .find(|span| span.name == template.name)
-                .unwrap();
+            let entry = table.iter().find(|e| e.name == template.name).unwrap();
             assert_eq!(
-                (span.start, span.end),
+                entry.span,
                 (
-                    RODATA_OFFSET + content_spans[index].0,
-                    RODATA_OFFSET + content_spans[index].0 + content_spans[index].1
+                    RODATA_OFFSET + contents[index].0,
+                    RODATA_OFFSET + contents[index].0 + contents[index].1
                 ),
                 "{}",
                 template.name
             );
+            assert_eq!(entry.place, Place::Section);
+            assert_eq!(entry.content_field, entry.length_field - 8);
         }
         let patched = plan(&elf, PromptMode::Pi).unwrap();
         assert_eq!(patched.len(), elf.len());
-        assert_eq!(state_for_data(patched.as_ref()), PromptState::Pi);
+        assert_eq!(
+            state_for_data(patched.as_ref()),
+            PromptState::Applied(PromptMode::Pi)
+        );
     }
 
     #[test]
@@ -566,11 +880,13 @@ mod tests {
         assert_eq!(plan.len(), stock.len());
         assert!(matches!(plan, Cow::Owned(_)));
         let patched = plan.as_ref();
-        assert_eq!(state_for_data(patched), PromptState::Pi);
+        assert_eq!(
+            state_for_data(patched),
+            PromptState::Applied(PromptMode::Pi)
+        );
         assert!(!stock_present(patched));
         // Полный текст режима лежит в шаблоне-носителе.
-        let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
-        let (start, end) = locate(&stock, host).unwrap();
+        let (start, end) = host_span_of(&stock);
         assert!(PI_PROMPT.len() + 8 <= end - start);
         assert_eq!(
             &patched[start..start + PI_PROMPT.len()],
@@ -590,18 +906,77 @@ mod tests {
     fn clawgod_fits_the_host_and_is_detected() {
         let stock = fixture();
         let patched = plan(&stock, PromptMode::Clawgod).unwrap();
-        assert_eq!(state_for_data(patched.as_ref()), PromptState::Clawgod);
-        assert!(
-            CLAWGOD_PROMPT.len() + 8 <= {
-                let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
-                let (s, e) = locate(&stock, host).unwrap();
-                e - s
-            }
+        assert_eq!(
+            state_for_data(patched.as_ref()),
+            PromptState::Applied(PromptMode::Clawgod)
         );
+        let (start, end) = host_span_of(&stock);
+        assert!(CLAWGOD_PROMPT.len() + 8 <= end - start);
+    }
+
+    /// Carbon и Hydrogen помещаются в участок носителя и пишутся на месте.
+    #[test]
+    fn short_root_presets_keep_the_file_size() {
+        let stock = fixture();
+        for mode in [PromptMode::Carbon, PromptMode::Hydrogen] {
+            let patched = plan(&stock, mode).unwrap();
+            assert_eq!(patched.len(), stock.len(), "{mode:?}");
+            assert_eq!(state_for_data(patched.as_ref()), PromptState::Applied(mode));
+            assert!(modes_present(patched.as_ref()) == vec![mode], "{mode:?}");
+        }
+    }
+
+    /// Argon и Neon больше шаблона-носителя: текст уезжает в хвост файла, а
+    /// запись ресурса получает новый адрес и длину. Дальнейшие переключения
+    /// переиспользуют хвост и файл не растят.
+    #[test]
+    fn long_root_presets_move_to_the_appended_tail() {
+        for mode in [PromptMode::Argon, PromptMode::Neon] {
+            let (stock, contents) = fixture_with_table(true);
+            let capacity = contents
+                .iter()
+                .zip(TEMPLATES)
+                .find(|(_, template)| template.name == HOST)
+                .map(|(span, _)| span.1)
+                .unwrap();
+            let prompt = mode.prompt().unwrap();
+            assert!(prompt.len() > capacity, "{mode:?} должен не помещаться");
+            let patched = plan(&stock, mode).unwrap();
+            assert_eq!(patched.len(), stock.len() + tail_reserve(), "{mode:?}");
+            assert_eq!(state_for_data(patched.as_ref()), PromptState::Applied(mode));
+            assert!(modes_present(patched.as_ref()) == vec![mode], "{mode:?}");
+            // Полный текст лежит в хвосте, байт в байт.
+            assert_eq!(
+                &patched[stock.len()..stock.len() + prompt.len()],
+                prompt.as_bytes()
+            );
+            assert!(tail_holds(patched.as_ref(), mode), "{mode:?}");
+            // Участок носителя больше не описывает текст режима.
+            assert!(!stock_present(patched.as_ref()));
+            // Следующий режим переиспользует хвост: файл не растёт.
+            for next in [PromptMode::Neon, PromptMode::Carbon, PromptMode::Hydrogen] {
+                let back = plan(patched.as_ref(), next).unwrap();
+                assert_eq!(back.len(), patched.len(), "{next:?} после {mode:?}");
+                assert_eq!(state_for_data(back.as_ref()), PromptState::Applied(next));
+                assert!(modes_present(back.as_ref()) == vec![next], "{next:?}");
+            }
+        }
+    }
+
+    /// Контейнер без отображаемого хвоста (нет PT_LOAD до конца файла) не
+    /// принимает перенос: текст не обрезается молча, план отклоняется.
+    #[test]
+    fn a_container_without_a_tail_region_fails_closed() {
+        let (stock, _) = fixture_with_table(false);
+        let error = plan(&stock, PromptMode::Argon).unwrap_err();
+        assert!(error.contains("PT_LOAD"), "{error}");
+        // Короткий режим по-прежнему пишется на месте.
+        let patched = plan(&stock, PromptMode::Carbon).unwrap();
+        assert_eq!(patched.len(), stock.len());
     }
 
     /// CLI 1.5.24 переписал последнюю строку шаблона artifacts; альтернативный
-    /// якорь должен находить участок и принимать оба режима.
+    /// якорь должен находить участок и принимать все режимы.
     #[test]
     fn a_reworded_host_tail_still_patches() {
         let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
@@ -620,7 +995,10 @@ mod tests {
         assert_eq!(&stock[end - host.ends[1].len()..end], host.ends[1]);
         let patched = plan(&stock, PromptMode::Clawgod).unwrap();
         assert_eq!(patched.len(), stock.len());
-        assert_eq!(state_for_data(patched.as_ref()), PromptState::Clawgod);
+        assert_eq!(
+            state_for_data(patched.as_ref()),
+            PromptState::Applied(PromptMode::Clawgod)
+        );
     }
 
     /// В сборках 1.5.22+ за ресурсом `artifacts` в data-секции идёт байт
@@ -641,8 +1019,6 @@ mod tests {
                 String::from_utf8_lossy(end)
             );
         }
-        // Блоб как в сборке: ресурс, затем `\n`-разделитель, затем данные.
-        // Содержимое файла не зависит от выбранного якоря.
         let mut stock = Vec::new();
         for template in TEMPLATES {
             stock.push(b'\x00');
@@ -672,19 +1048,23 @@ mod tests {
     fn a_legacy_clawgod_patch_is_still_detected() {
         let stock = fixture();
         let mut patched = plan(&stock, PromptMode::Clawgod).unwrap().into_owned();
-        let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
-        let (start, end) = locate(&stock, host).unwrap();
+        let (start, end) = host_span_of(&stock);
         // Старый выпуск начинал промпт со старого маркера; повторяем это вручную.
         assert!(CLAWGOD_LEGACY_MARKER.len() <= end - start);
         patched[start..start + CLAWGOD_LEGACY_MARKER.len()].copy_from_slice(CLAWGOD_LEGACY_MARKER);
         // Новый маркер затёрт вместе с началом промпта, pi-маркера здесь нет.
         assert!(find(&patched, PI_MARKER, 0).is_none());
         assert!(find(&patched, CLAWGOD_MARKER, 0).is_none());
-        assert_eq!(state_for_data(&patched), PromptState::Clawgod);
+        assert_eq!(
+            state_for_data(&patched),
+            PromptState::Applied(PromptMode::Clawgod)
+        );
         assert!(mode_text_present(&patched));
-        // Новый маркер по-прежнему распознаётся.
         let current = plan(&stock, PromptMode::Clawgod).unwrap();
-        assert_eq!(state_for_data(current.as_ref()), PromptState::Clawgod);
+        assert_eq!(
+            state_for_data(current.as_ref()),
+            PromptState::Applied(PromptMode::Clawgod)
+        );
     }
 
     #[test]
@@ -709,10 +1089,44 @@ mod tests {
 
     #[test]
     fn the_embedded_prompts_are_plain_text() {
-        for prompt in [PI_PROMPT, CLAWGOD_PROMPT] {
-            assert!(!prompt.contains("{{"));
-            assert!(!prompt.contains('\0'));
-            assert!(!prompt.is_empty());
+        for mode in PromptMode::ALL {
+            let prompt = mode.prompt().unwrap();
+            assert!(!prompt.contains("{{"), "{mode:?}");
+            assert!(!prompt.contains('\0'), "{mode:?}");
+            assert!(!prompt.is_empty(), "{mode:?}");
+            assert!(!mode.markers().is_empty(), "{mode:?}");
+            // Первый маркер — identity-строка языка режима; последующие узнают
+            // сборки прошлых выпусков и в текущем тексте отсутствуют.
+            assert!(
+                find(prompt.as_bytes(), mode.markers()[0], 0).is_some(),
+                "{mode:?}: маркер не найден в собственном тексте"
+            );
+        }
+    }
+
+    /// Маркеры режимов не встречаются в чужих текстах и в исходных шаблонах:
+    /// иначе состояние определялось бы неверно.
+    #[test]
+    fn markers_are_unique_across_modes() {
+        let stock = fixture();
+        for mode in PromptMode::ALL {
+            for other in PromptMode::ALL {
+                if mode == other {
+                    continue;
+                }
+                for marker in mode.markers() {
+                    assert!(
+                        find(other.prompt().unwrap().as_bytes(), marker, 0).is_none(),
+                        "{mode:?} и {other:?} делят маркер"
+                    );
+                }
+            }
+            for marker in mode.markers() {
+                assert!(
+                    find(&stock, marker, 0).is_none(),
+                    "{mode:?}: маркер уже есть в исходных шаблонах"
+                );
+            }
         }
     }
 
@@ -724,52 +1138,79 @@ mod tests {
     /// Проверка на настоящих сборках Antigravity. Пути задаются переменными
     /// окружения; без них тест ничего не делает.
     #[test]
-    #[ignore = "нужны реальные сборки в AGY_REAL_WINDOWS / AGY_REAL_LINUX"]
-    fn real_builds_accept_both_modes() {
-        for variable in ["AGY_REAL_WINDOWS", "AGY_REAL_LINUX"] {
+    #[ignore = "нужны реальные сборки в AGY_REAL_WINDOWS / AGY_REAL_LINUX / AGY_REAL_MACOS"]
+    fn real_builds_accept_every_mode() {
+        for variable in ["AGY_REAL_WINDOWS", "AGY_REAL_LINUX", "AGY_REAL_MACOS"] {
             let Ok(path) = std::env::var(variable) else {
                 continue;
             };
             let stock = std::fs::read(&path).unwrap();
             assert!(stock_present(&stock), "{path}: шаблоны не найдены");
             assert_eq!(span_positions(&stock).len(), TEMPLATES.len(), "{path}");
-            let table = table_spans(&stock)
+            let table = table_entries(&stock)
                 .unwrap_or_else(|| panic!("{path}: таблица ресурсов не разобрана"));
             assert_eq!(
                 table.len(),
                 TEMPLATES.len(),
                 "{path}: не все ресурсы в таблице"
             );
-            for span in &table {
-                let template = TEMPLATES.iter().find(|t| t.name == span.name).unwrap();
-                let anchor = find(&stock, template.start, span.start).unwrap();
+            for entry in &table {
+                let template = TEMPLATES.iter().find(|t| t.name == entry.name).unwrap();
+                let anchor = find(&stock, template.start, entry.span.0).unwrap();
                 assert!(
-                    anchor < span.end && anchor - span.start <= MAX_PREFIX,
+                    anchor < entry.span.1 && anchor - entry.span.0 <= MAX_PREFIX,
                     "{path}: {} вне ресурса",
-                    span.name
+                    entry.name
                 );
             }
-            let host_span = table.iter().find(|span| span.name == HOST).unwrap();
-            for (mode, state) in [
-                (PromptMode::Pi, PromptState::Pi),
-                (PromptMode::Clawgod, PromptState::Clawgod),
-            ] {
-                let patched = plan(&stock, mode).unwrap();
-                assert_eq!(patched.len(), stock.len(), "{path}: размер изменился");
-                assert_eq!(state_for_data(patched.as_ref()), state, "{path}");
-                let (start, end) = (host_span.start, host_span.end);
+            let host_span = table
+                .iter()
+                .find(|entry| entry.name == HOST)
+                .map(|entry| entry.span)
+                .unwrap();
+            let capacity = host_span.1 - host_span.0;
+            for mode in PromptMode::ALL {
                 let prompt = mode.prompt().unwrap();
-                assert_eq!(&patched[start..start + prompt.len()], prompt.as_bytes());
+                let patched = plan(&stock, mode).unwrap();
                 assert_eq!(
-                    patched.get(end - 4..end),
-                    Some(&b"*/}}"[..]),
-                    "{path}: комментарий обрезан"
+                    state_for_data(patched.as_ref()),
+                    PromptState::Applied(mode),
+                    "{path}: {mode:?}"
                 );
-                assert_eq!(
-                    patched.get(end),
-                    stock.get(end),
-                    "{path}: задет байт после ресурса"
-                );
+                if prompt.len() + 8 <= capacity {
+                    assert_eq!(
+                        patched.len(),
+                        stock.len(),
+                        "{path}: {mode:?} размер изменился"
+                    );
+                    assert_eq!(
+                        &patched[host_span.0..host_span.0 + prompt.len()],
+                        prompt.as_bytes()
+                    );
+                    assert_eq!(
+                        patched.get(host_span.1 - 4..host_span.1),
+                        Some(&b"*/}}"[..]),
+                        "{path}: комментарий обрезан"
+                    );
+                    assert_eq!(
+                        patched.get(host_span.1),
+                        stock.get(host_span.1),
+                        "{path}: задет байт после ресурса"
+                    );
+                } else {
+                    // Длинный текст уезжает в хвост с запасом на другие режимы;
+                    // PE дополняет хвост до выравнивания файла.
+                    let growth = patched.len() - stock.len();
+                    assert!(
+                        (tail_reserve()..=tail_reserve() + 0x1000).contains(&growth),
+                        "{path}: {mode:?} хвост {growth} байт"
+                    );
+                    assert_eq!(
+                        &patched[stock.len()..stock.len() + prompt.len()],
+                        prompt.as_bytes(),
+                        "{path}: {mode:?}"
+                    );
+                }
             }
         }
     }

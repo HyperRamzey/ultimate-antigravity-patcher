@@ -270,10 +270,10 @@ pub fn nodata_response(query: &[u8]) -> Vec<u8> {
     resp[10] = 0;
     resp[11] = 0;
     // Counts above discard OPT/other records, so discard their bytes as well.
-    if let Some(end) = skip_name_opt(query, 12).and_then(|n| n.checked_add(4)) {
-        if end <= resp.len() {
-            resp.truncate(end);
-        }
+    if let Some(end) = skip_name_opt(query, 12).and_then(|n| n.checked_add(4))
+        && end <= resp.len()
+    {
+        resp.truncate(end);
     }
     resp
 }

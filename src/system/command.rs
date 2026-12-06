@@ -103,10 +103,10 @@ pub fn executable(program: &str) -> io::Result<PathBuf> {
         };
         for &cand in candidates {
             let p = PathBuf::from(cand);
-            if let Ok(metadata) = p.metadata() {
-                if metadata.is_file() {
-                    return Ok(p);
-                }
+            if let Ok(metadata) = p.metadata()
+                && metadata.is_file()
+            {
+                return Ok(p);
             }
         }
         Err(io::Error::new(

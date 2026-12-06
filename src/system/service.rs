@@ -129,14 +129,10 @@ fn unload_mac_job() -> Result<(), String> {
 mod launchd_tests {
     #[test]
     fn absent_job_is_idempotent_but_query_failure_blocks_cleanup() {
-        assert_eq!(
-            super::classify_launchd_query(false, Some(113), "Could not find service").unwrap(),
-            false
+        assert!(
+            !super::classify_launchd_query(false, Some(113), "Could not find service").unwrap()
         );
-        assert_eq!(
-            super::classify_launchd_query(true, Some(0), "").unwrap(),
-            true
-        );
+        assert!(super::classify_launchd_query(true, Some(0), "").unwrap());
         assert!(super::classify_launchd_query(false, Some(1), "Operation not permitted").is_err());
         assert!(super::classify_launchd_query(false, None, "").is_err());
     }

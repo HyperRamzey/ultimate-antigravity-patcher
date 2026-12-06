@@ -150,10 +150,11 @@ fn cached_snapshot(
 ) -> Result<Arc<Snapshot>, String> {
     let context = file_stamp(context_path);
     let mut cached = cache.lock().map_err(|e| e.to_string())?;
-    if let Some(entry) = cached.as_ref() {
-        if entry.context == context && file_stamp(&entry.config_path) == entry.config {
-            return Ok(Arc::clone(&entry.snapshot));
-        }
+    if let Some(entry) = cached.as_ref()
+        && entry.context == context
+        && file_stamp(&entry.config_path) == entry.config
+    {
+        return Ok(Arc::clone(&entry.snapshot));
     }
     // Stamps are taken before reading, so a write during the reload is seen
     // as a change by the next lookup instead of hiding behind the cache.

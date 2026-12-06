@@ -158,7 +158,7 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
             off: 0,
         })
         .collect();
-    let mut prompt_items: Vec<Item> = [PromptMode::Pi, PromptMode::Clawgod]
+    let mut prompt_items: Vec<Item> = PromptMode::ALL
         .into_iter()
         .map(|mode| Item {
             id: ItemId::Prompt(mode),
@@ -173,22 +173,22 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
         let Ok(data) = fs::read(&target.path) else {
             continue;
         };
-        if let Ok(plan) = patcher::plan_region(&data, target.kind) {
-            if plan.changes + plan.existing > 0 {
-                region.available += 1;
-                // Бинарник пропатчен целиком или не пропатчен вовсе: цель = один голос.
-                region.on += usize::from(plan.existing > 0);
-                region.off += usize::from(plan.changes > 0);
-            }
+        if let Ok(plan) = patcher::plan_region(&data, target.kind)
+            && plan.changes + plan.existing > 0
+        {
+            region.available += 1;
+            // Бинарник пропатчен целиком или не пропатчен вовсе: цель = один голос.
+            region.on += usize::from(plan.existing > 0);
+            region.off += usize::from(plan.changes > 0);
         }
         if harness::is_supported_target(target.kind) {
             for stat in harness::inventory(&data) {
-                if let Some(item) = pi.iter_mut().find(|item| item.id == ItemId::Pi(stat.name)) {
-                    if stat.stock + stat.patched > 0 {
-                        item.available += 1;
-                        item.on += usize::from(stat.patched > 0);
-                        item.off += usize::from(stat.stock > 0);
-                    }
+                if let Some(item) = pi.iter_mut().find(|item| item.id == ItemId::Pi(stat.name))
+                    && stat.stock + stat.patched > 0
+                {
+                    item.available += 1;
+                    item.on += usize::from(stat.patched > 0);
+                    item.off += usize::from(stat.stock > 0);
                 }
             }
         }
@@ -197,12 +197,11 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
                 if let Some(item) = clawgod_items
                     .iter_mut()
                     .find(|item| item.id == ItemId::Clawgod(stat.name))
+                    && stat.stock + stat.patched > 0
                 {
-                    if stat.stock + stat.patched > 0 {
-                        item.available += 1;
-                        item.on += usize::from(stat.patched > 0);
-                        item.off += usize::from(stat.stock > 0);
-                    }
+                    item.available += 1;
+                    item.on += usize::from(stat.patched > 0);
+                    item.off += usize::from(stat.stock > 0);
                 }
             }
         }
@@ -218,9 +217,9 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
                         item.available += 1;
                         item.off += 1;
                     }
-                    PromptState::Pi | PromptState::Clawgod => {
+                    PromptState::Applied(active) => {
                         item.available += 1;
-                        if state == state_of(mode) {
+                        if active == mode {
                             item.on += 1;
                         } else {
                             item.off += 1;
@@ -236,14 +235,6 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
     items.extend(pi);
     items.extend(clawgod_items);
     items
-}
-
-fn state_of(mode: PromptMode) -> PromptState {
-    match mode {
-        PromptMode::Pi => PromptState::Pi,
-        PromptMode::Clawgod => PromptState::Clawgod,
-        PromptMode::Off => PromptState::Stock,
-    }
 }
 
 /// Результат по одной цели: число изменённых участков (0 — файл уже вdesired виде).
@@ -293,10 +284,7 @@ pub(crate) fn rebuild(
     allowed.extend(promptmode::span_positions(&stock));
     // 3.3.1 писал промпт на байт дальше ресурса artifacts: без этого диапазона
     // выбор не пересобирался бы и требовал полного отката.
-    if matches!(
-        promptmode::state_for_data(current),
-        PromptState::Pi | PromptState::Clawgod
-    ) {
+    if promptmode::state_for_data(current).mode().is_some() {
         allowed.extend(promptmode::legacy_tail(&stock));
     }
     if let Ok(plan) = patcher::plan_region(&stock, target.kind) {
@@ -312,6 +300,7 @@ pub(crate) fn rebuild(
             unknown.0, unknown.1
         ));
     }
+    let stock_len = stock.len();
     let mut data = stock;
     if selection.region {
         data = patcher::plan_region(&data, target.kind)?.data.into_owned();
@@ -332,8 +321,15 @@ pub(crate) fn rebuild(
             }
         }
     }
-    if data.len() != current.len() {
-        return Err("изменён размер файла; запись отменена".into());
+    // Размер файла меняет только перенос длинного текста режима в хвост: всё
+    // остальное обязано остаться длина-сохраняющим.
+    match data.len().checked_sub(stock_len) {
+        Some(0) => {}
+        Some(growth)
+            if selection.prompt != PromptMode::Off
+                && growth <= promptmode::tail_reserve()
+                && promptmode::tail_holds(&data, selection.prompt) => {}
+        _ => return Err("изменён размер файла; запись отменена".into()),
     }
     let changes = diff_ranges(current, &data).len();
     Ok(Rebuilt {
@@ -355,10 +351,7 @@ fn stock_bytes(path: &std::path::Path, current: &[u8]) -> Result<(Vec<u8>, bool)
         && clawgod::inventory(current)
             .iter()
             .all(|stat| stat.patched == 0)
-        && !matches!(
-            promptmode::state_for_data(current),
-            PromptState::Pi | PromptState::Clawgod
-        );
+        && promptmode::state_for_data(current).mode().is_none();
     if clean {
         return Ok((current.to_vec(), false));
     }
@@ -496,7 +489,7 @@ mod tests {
         let declared = harness::declared_patches();
         let changed = apply_target(&target, &everything).unwrap();
         assert!(
-            changed >= declared.len() + 1,
+            changed > declared.len(),
             "EXPECTED гейт и все директивы, ИЗМЕНИНЕНО {changed}"
         );
         let patched = fs::read(&target.path).unwrap();
@@ -567,18 +560,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stock = build_elf(&region_gate_x64(), &harness_text(None));
         let target = target(dir.path(), &stock);
-        let items = inventory(&[target.clone()]);
+        let items = inventory(std::slice::from_ref(&target));
         assert_eq!(items.first().unwrap().state(), ItemState::Off);
         assert_state(&items, ItemState::Off);
 
         apply_target(&target, &selection_all(&all_pi())).unwrap();
-        let items = inventory(&[target.clone()]);
+        let items = inventory(std::slice::from_ref(&target));
         assert_state(&items, ItemState::On);
         assert_eq!(
-            current_selection(&[target.clone()]).pi.len(),
+            current_selection(std::slice::from_ref(&target)).pi.len(),
             harness::declared_patches().len()
         );
-        assert!(current_selection(&[target.clone()]).clawgod.is_empty());
+        assert!(
+            current_selection(std::slice::from_ref(&target))
+                .clawgod
+                .is_empty()
+        );
 
         apply_target(&target, &Selection::default()).unwrap();
         assert_state(&inventory(&[target]), ItemState::Off);
@@ -592,7 +589,7 @@ mod tests {
             &harness_text(Some(&promptmode::fixture_text())),
         );
         let target = target(dir.path(), &stock);
-        let items = inventory(&[target.clone()]);
+        let items = inventory(std::slice::from_ref(&target));
         for mode in [PromptMode::Pi, PromptMode::Clawgod] {
             let item = items
                 .iter()
@@ -611,8 +608,14 @@ mod tests {
         assert!(apply_target(&target, &pi).unwrap() > 0);
         let patched = fs::read(&target.path).unwrap();
         assert_eq!(patched.len(), stock.len());
-        assert_eq!(promptmode::state_for_data(&patched), PromptState::Pi);
-        assert_eq!(current_selection(&[target.clone()]).prompt, PromptMode::Pi);
+        assert_eq!(
+            promptmode::state_for_data(&patched),
+            PromptState::Applied(PromptMode::Pi)
+        );
+        assert_eq!(
+            current_selection(std::slice::from_ref(&target)).prompt,
+            PromptMode::Pi
+        );
 
         // Повторение того же выбора ничего не пишет.
         assert_eq!(apply_target(&target, &pi).unwrap(), 0);
@@ -626,7 +629,10 @@ mod tests {
         assert!(apply_target(&target, &clawgod).unwrap() > 0);
         let patched = fs::read(&target.path).unwrap();
         assert_eq!(patched.len(), stock.len());
-        assert_eq!(promptmode::state_for_data(&patched), PromptState::Clawgod);
+        assert_eq!(
+            promptmode::state_for_data(&patched),
+            PromptState::Applied(PromptMode::Clawgod)
+        );
 
         // Снятие возвращает ровно исходные байты.
         assert!(apply_target(&target, &Selection::default()).unwrap() > 0);
@@ -770,7 +776,7 @@ mod tests {
         let stock = build_elf(&region_gate_x64(), &rodata);
         let target = target(dir.path(), &stock);
 
-        let items = inventory(&[target.clone()]);
+        let items = inventory(std::slice::from_ref(&target));
         let clawgod_items: Vec<&Item> = items
             .iter()
             .filter(|item| matches!(item.id, ItemId::Clawgod(_)))
@@ -795,7 +801,7 @@ mod tests {
             HarnessState::On
         );
         assert_eq!(harness::state_for_data(&patched), HarnessState::On);
-        assert_eq!(current_selection(&[target.clone()]), everything);
+        assert_eq!(current_selection(std::slice::from_ref(&target)), everything);
 
         // Повтор ничего не пишет.
         assert_eq!(apply_target(&target, &everything).unwrap(), 0);
@@ -851,7 +857,7 @@ mod tests {
         assert_eq!(patched.len(), stock.len());
         assert_eq!(apply_target(&target, &region).unwrap(), 0);
 
-        let items = inventory(&[target.clone()]);
+        let items = inventory(std::slice::from_ref(&target));
         assert_eq!(items.first().unwrap().state(), ItemState::On);
         assert!(
             items[1..]
@@ -884,7 +890,7 @@ mod tests {
 
         let everything = selection_all(&all_pi());
         let changed = apply_target(&target, &everything).unwrap();
-        assert!(changed >= expected_pi + 1, "изменено участков: {changed}");
+        assert!(changed > expected_pi, "изменено участков: {changed}");
         let data = fs::read(&target.path).unwrap();
         assert_eq!(data.len(), stock.len());
         assert_eq!(harness::state_for_data(&data), HarnessState::On);

@@ -1036,6 +1036,31 @@ pub(crate) mod fixture {
         out
     }
 
+    /// Тот же ELF, но с одной записью программы: read-only сегмент покрывает
+    /// `.rodata` и всё до конца файла. Такой файл принимает копирование в
+    /// mapped-хвост (`core::image`), поэтому на нём проверяется перенос
+    /// длинного текста режима.
+    pub(crate) fn build_elf_with_segment(code: &[u8], ro: &[u8]) -> Vec<u8> {
+        const PHDR: usize = 56;
+        let mut out = build_elf(code, ro);
+        let ro_off = 64 + code.len();
+        let phdr_off = out.len();
+        out.resize(phdr_off + PHDR, 0);
+        let filesz = (out.len() - ro_off) as u64;
+        out[0x20..0x28].copy_from_slice(&(phdr_off as u64).to_le_bytes()); // e_phoff
+        out[0x36..0x38].copy_from_slice(&(PHDR as u16).to_le_bytes()); // e_phentsize
+        out[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        out[phdr_off..phdr_off + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        out[phdr_off + 4..phdr_off + 8].copy_from_slice(&4u32.to_le_bytes()); // R
+        out[phdr_off + 8..phdr_off + 16].copy_from_slice(&(ro_off as u64).to_le_bytes());
+        out[phdr_off + 16..phdr_off + 24].copy_from_slice(&0x2000u64.to_le_bytes());
+        out[phdr_off + 24..phdr_off + 32].copy_from_slice(&0x2000u64.to_le_bytes());
+        out[phdr_off + 32..phdr_off + 40].copy_from_slice(&filesz.to_le_bytes());
+        out[phdr_off + 40..phdr_off + 48].copy_from_slice(&filesz.to_le_bytes());
+        out[phdr_off + 48..phdr_off + 56].copy_from_slice(&1u64.to_le_bytes()); // p_align
+        out
+    }
+
     /// Байты гейта региона x64, подходящие под regex профиля core-x64-v1.
     pub(crate) fn region_gate_x64() -> Vec<u8> {
         vec![

@@ -295,28 +295,27 @@ pub fn rank_tls_v4_report(addrs: &[IpAddr], sni: &str) -> (Vec<(Ipv4Addr, u128)>
 
 fn is_alive(addr: IpAddr) -> bool {
     let generation = NETWORK_GENERATION.load(Ordering::Acquire);
-    if let Ok(guard) = LIVENESS.lock() {
-        if let Some(map) = guard.as_ref() {
-            if let Some((ok, at)) = map.get(&addr) {
-                let ttl = if *ok {
-                    LIVENESS_TTL_ALIVE
-                } else {
-                    LIVENESS_TTL_DEAD
-                };
-                if at.elapsed() < ttl {
-                    return *ok;
-                }
-            }
+    if let Ok(guard) = LIVENESS.lock()
+        && let Some(map) = guard.as_ref()
+        && let Some((ok, at)) = map.get(&addr)
+    {
+        let ttl = if *ok {
+            LIVENESS_TTL_ALIVE
+        } else {
+            LIVENESS_TTL_DEAD
+        };
+        if at.elapsed() < ttl {
+            return *ok;
         }
     }
 
     let sock = SocketAddr::new(addr, LIVENESS_PORT);
     let ok = TcpStream::connect_timeout(&sock, LIVENESS_BUDGET).is_ok();
-    if let Ok(mut guard) = LIVENESS.lock() {
-        if generation == NETWORK_GENERATION.load(Ordering::Acquire) {
-            let map = guard.get_or_insert_with(HashMap::new);
-            map.insert(addr, (ok, Instant::now()));
-        }
+    if let Ok(mut guard) = LIVENESS.lock()
+        && generation == NETWORK_GENERATION.load(Ordering::Acquire)
+    {
+        let map = guard.get_or_insert_with(HashMap::new);
+        map.insert(addr, (ok, Instant::now()));
     }
     ok
 }
@@ -580,16 +579,16 @@ fn race_providers(
         let query = query.to_vec();
         let tx = tx.clone();
         reuse::run(move || {
-            if let Some((reply, server)) = provider.query(&query, interface) {
-                if is_successful_response(&reply) {
-                    let addrs = answer_addrs(&reply);
-                    let _ = tx.send(RaceMsg::Provider(RaceResult {
-                        idx,
-                        reply,
-                        addrs,
-                        server,
-                    }));
-                }
+            if let Some((reply, server)) = provider.query(&query, interface)
+                && is_successful_response(&reply)
+            {
+                let addrs = answer_addrs(&reply);
+                let _ = tx.send(RaceMsg::Provider(RaceResult {
+                    idx,
+                    reply,
+                    addrs,
+                    server,
+                }));
             }
             let _ = tx.send(RaceMsg::Done(idx));
         });
@@ -689,10 +688,10 @@ fn cached_answer(entry: &Cached, age: Duration) -> Lookup {
     if let Some(reply) = super::client::aged_reply(&entry.reply, age.as_secs() as u32) {
         return Lookup::Fresh(hit(reply));
     }
-    if age < STALE_LIMIT {
-        if let Some(reply) = super::client::age_ttls(&entry.reply, 0, STALE_TTL) {
-            return Lookup::Stale(hit(reply));
-        }
+    if age < STALE_LIMIT
+        && let Some(reply) = super::client::age_ttls(&entry.reply, 0, STALE_TTL)
+    {
+        return Lookup::Stale(hit(reply));
     }
     Lookup::Miss
 }
@@ -797,10 +796,10 @@ fn shared(key: CacheKey, resolve: impl FnOnce() -> Option<ResolveHit>) -> Option
             remember(key.clone(), hit);
         }
     }
-    if let Ok(mut guard) = IN_FLIGHT.lock() {
-        if let Some(flights) = guard.as_mut() {
-            flights.remove(&key);
-        }
+    if let Ok(mut guard) = IN_FLIGHT.lock()
+        && let Some(flights) = guard.as_mut()
+    {
+        flights.remove(&key);
     }
     if let Ok(mut result) = slot.lock() {
         *result = Some(hit.clone());
@@ -840,11 +839,11 @@ fn substituting_udp_servers(
     let mut confirmed = Vec::new();
     let mut backups = Vec::new();
     for hit in hits {
-        if let Some(server) = hit.server {
-            if classify(&hit.addrs, reference, &[]) == Verdict::Substituted {
-                confirmed.push(server);
-                backups.extend_from_slice(pool[hit.idx].udp_addresses());
-            }
+        if let Some(server) = hit.server
+            && classify(&hit.addrs, reference, &[]) == Verdict::Substituted
+        {
+            confirmed.push(server);
+            backups.extend_from_slice(pool[hit.idx].udp_addresses());
         }
     }
     // Try every confirmed server before any sibling which has not answered.

@@ -79,12 +79,13 @@ pub fn expand_env_vars(input: &str) -> PathBuf {
                     return home.join(subpath);
                 }
             }
-            if let Ok(sudo_user) = std::env::var("SUDO_USER") {
-                if !sudo_user.is_empty() && sudo_user != "root" {
-                    let user_home = PathBuf::from(format!("/home/{}", sudo_user));
-                    if user_home.exists() {
-                        return user_home.join(subpath);
-                    }
+            if let Ok(sudo_user) = std::env::var("SUDO_USER")
+                && !sudo_user.is_empty()
+                && sudo_user != "root"
+            {
+                let user_home = PathBuf::from(format!("/home/{}", sudo_user));
+                if user_home.exists() {
+                    return user_home.join(subpath);
                 }
             }
             if let Ok(home) = std::env::var("HOME") {
@@ -98,25 +99,25 @@ pub fn expand_env_vars(input: &str) -> PathBuf {
 
 pub fn mask_path(path: &Path) -> String {
     let p = path.to_string_lossy();
-    if let Ok(appdata) = std::env::var("LOCALAPPDATA") {
-        if p.starts_with(&appdata) {
-            return p.replace(&appdata, "%LOCALAPPDATA%");
-        }
+    if let Ok(appdata) = std::env::var("LOCALAPPDATA")
+        && p.starts_with(&appdata)
+    {
+        return p.replace(&appdata, "%LOCALAPPDATA%");
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        if p.starts_with(&appdata) {
-            return p.replace(&appdata, "%APPDATA%");
-        }
+    if let Ok(appdata) = std::env::var("APPDATA")
+        && p.starts_with(&appdata)
+    {
+        return p.replace(&appdata, "%APPDATA%");
     }
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        if p.starts_with(&home) {
-            return p.replace(&home, "%USERPROFILE%");
-        }
+    if let Ok(home) = std::env::var("USERPROFILE")
+        && p.starts_with(&home)
+    {
+        return p.replace(&home, "%USERPROFILE%");
     }
-    if let Ok(home) = std::env::var("HOME") {
-        if p.starts_with(&home) {
-            return p.replace(&home, "~");
-        }
+    if let Ok(home) = std::env::var("HOME")
+        && p.starts_with(&home)
+    {
+        return p.replace(&home, "~");
     }
     p.to_string()
 }
@@ -137,12 +138,13 @@ pub fn get_user_homes() -> Vec<PathBuf> {
                 homes.push(home);
             }
         }
-        if let Ok(sudo_user) = std::env::var("SUDO_USER") {
-            if !sudo_user.is_empty() && sudo_user != "root" {
-                let p = PathBuf::from(format!("/home/{}", sudo_user));
-                if p.exists() && !homes.contains(&p) {
-                    homes.push(p);
-                }
+        if let Ok(sudo_user) = std::env::var("SUDO_USER")
+            && !sudo_user.is_empty()
+            && sudo_user != "root"
+        {
+            let p = PathBuf::from(format!("/home/{}", sudo_user));
+            if p.exists() && !homes.contains(&p) {
+                homes.push(p);
             }
         }
         if let Ok(h) = std::env::var("HOME") {

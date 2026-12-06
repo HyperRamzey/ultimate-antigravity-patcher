@@ -8,6 +8,7 @@ mod endpoint_macos;
 #[cfg(target_os = "macos")]
 pub mod endpoint_session;
 pub mod harness;
+pub mod image;
 pub mod install_paths;
 pub mod opcodes;
 pub mod patcher;

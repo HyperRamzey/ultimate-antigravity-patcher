@@ -338,7 +338,7 @@ fn quiet_after(
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn pin_retry_delay(consecutive_errors: u32) -> Duration {
     match consecutive_errors {
         0 => Duration::from_secs(10),
@@ -577,48 +577,47 @@ pub fn load_if_index() -> u32 {
         return cached;
     }
     let p = iface_conf_path();
-    if p.exists() {
-        if let Ok(c) = fs::read_to_string(&p) {
-            if let Ok(idx) = c.trim().parse::<u32>() {
-                IF_INDEX_CACHE.store(idx, std::sync::atomic::Ordering::SeqCst);
-                return idx;
-            }
-        }
+    if p.exists()
+        && let Ok(c) = fs::read_to_string(&p)
+        && let Ok(idx) = c.trim().parse::<u32>()
+    {
+        IF_INDEX_CACHE.store(idx, std::sync::atomic::Ordering::SeqCst);
+        return idx;
     }
     0
 }
 
 pub fn load_upstream_servers() -> Vec<Ipv4Addr> {
-    if let Ok(lock) = UPSTREAM_CACHE.read() {
-        if let Some(cached) = lock.as_ref() {
-            return cached.clone();
-        }
+    if let Ok(lock) = UPSTREAM_CACHE.read()
+        && let Some(cached) = lock.as_ref()
+    {
+        return cached.clone();
     }
 
     let mut list = Vec::new();
     let p = upstream_conf_path();
-    if p.exists() {
-        if let Ok(c) = fs::read_to_string(&p) {
-            for line in c.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
-                    if !list.contains(&ip) {
-                        list.push(ip);
-                    }
-                }
+    if p.exists()
+        && let Ok(c) = fs::read_to_string(&p)
+    {
+        for line in c.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(ip) = trimmed.parse::<Ipv4Addr>()
+                && !list.contains(&ip)
+            {
+                list.push(ip);
             }
         }
     }
 
     if list.is_empty() {
         for ip in crate::net::resolvers::all_provider_v4() {
-            if let Ok(addr) = ip.parse::<Ipv4Addr>() {
-                if !list.contains(&addr) {
-                    list.push(addr);
-                }
+            if let Ok(addr) = ip.parse::<Ipv4Addr>()
+                && !list.contains(&addr)
+            {
+                list.push(addr);
             }
         }
     }
@@ -691,12 +690,11 @@ pub fn run() -> Result<(), String> {
     thread::spawn(move || {
         let mut bytes = [0u8; 512];
         while let Ok((n, peer)) = health.recv_from(&mut bytes) {
-            if question_name(&bytes[..n]).as_deref() == Some(HEALTH_NAME) {
-                if let Some(reply) =
+            if question_name(&bytes[..n]).as_deref() == Some(HEALTH_NAME)
+                && let Some(reply) =
                     crate::net::client::address_response(&bytes[..n], &[Ipv4Addr::LOCALHOST])
-                {
-                    let _ = health.send_to(&reply, peer);
-                }
+            {
+                let _ = health.send_to(&reply, peer);
             }
         }
     });
@@ -752,10 +750,10 @@ static PIN_CACHE: Mutex<Option<(Instant, Pins)>> = Mutex::new(None);
 /// (#56) the relay answer is the only one clients see.
 fn verified_pins() -> Pins {
     let mut cache = PIN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((loaded, pins)) = cache.as_ref() {
-        if loaded.elapsed() < PIN_REFRESH {
-            return pins.clone();
-        }
+    if let Some((loaded, pins)) = cache.as_ref()
+        && loaded.elapsed() < PIN_REFRESH
+    {
+        return pins.clone();
     }
     let pins = Arc::new(merge_pins(
         super::hosts::owned_entries().unwrap_or_default(),
@@ -858,12 +856,12 @@ fn start_tcp_listener(addr: &str) -> Result<(), String> {
                 if query.len() < 12 || stream.read_exact(&mut query).is_err() {
                     continue;
                 }
-                if let Some(reply) = relay(&query, RoutePolicy::Physical) {
-                    if let Ok(length) = u16::try_from(reply.len()) {
-                        let _ = stream
-                            .write_all(&length.to_be_bytes())
-                            .and_then(|_| stream.write_all(&reply));
-                    }
+                if let Some(reply) = relay(&query, RoutePolicy::Physical)
+                    && let Ok(length) = u16::try_from(reply.len())
+                {
+                    let _ = stream
+                        .write_all(&length.to_be_bytes())
+                        .and_then(|_| stream.write_all(&reply));
                 }
             }
         });
@@ -1082,18 +1080,18 @@ mod tests {
     #[test]
     fn startup_and_gateway_changes_restore_routes_once_per_connection() {
         let mut refresh = NetworkRefresh::default();
-        let ethernet = Some((7, "192.0.2.1".parse().unwrap()));
-        let wifi = Some((9, "198.51.100.1".parse().unwrap()));
-        let changed_gateway = Some((9, "198.51.100.254".parse().unwrap()));
+        let ethernet = (7, "192.0.2.1".parse().unwrap());
+        let wifi = (9, "198.51.100.1".parse().unwrap());
+        let changed_gateway = (9, "198.51.100.254".parse().unwrap());
         let mut applied = Vec::new();
         for connection in [
             None,
-            ethernet,
-            ethernet,
-            wifi,
-            changed_gateway,
+            Some(ethernet),
+            Some(ethernet),
+            Some(wifi),
+            Some(changed_gateway),
             None,
-            changed_gateway,
+            Some(changed_gateway),
         ] {
             refresh
                 .update(connection, |interface, gateway| {
@@ -1102,15 +1100,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        assert_eq!(
-            applied,
-            [
-                ethernet.unwrap(),
-                wifi.unwrap(),
-                changed_gateway.unwrap(),
-                changed_gateway.unwrap()
-            ]
-        );
+        assert_eq!(applied, [ethernet, wifi, changed_gateway, changed_gateway]);
     }
 
     #[test]

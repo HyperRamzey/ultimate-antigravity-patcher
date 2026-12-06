@@ -191,10 +191,10 @@ fn apply_impl(
             save_snapshot(path, before)?;
         }
     }
-    if continuation.is_none() {
-        if let Some(old_bytes) = &old_bytes {
-            archive_record(path, old_bytes)?;
-        }
+    if continuation.is_none()
+        && let Some(old_bytes) = &old_bytes
+    {
+        archive_record(path, old_bytes)?;
     }
     let record = Record {
         schema: 1,
