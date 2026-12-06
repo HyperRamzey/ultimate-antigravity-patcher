@@ -668,6 +668,24 @@ pub(crate) fn tail_reserve() -> usize {
         .unwrap_or(0)
 }
 
+/// Участки вне шаблонов, которые меняет перенос режима: поля записи ресурса
+/// (адрес и длина), дописанный хвост и поля заголовка контейнера. Пересборка
+/// считает их своими, иначе файл с перенесённым текстом выглядел бы изменённым
+/// чужим инструментом и требовал полного отката.
+pub(crate) fn editable_fields(data: &[u8]) -> Vec<(usize, usize)> {
+    let mut fields = image::editable_fields(data);
+    if let Some(entries) = table_entries(data)
+        && let Some(entry) = host(&entries)
+    {
+        fields.push((entry.content_field, entry.content_field + 8));
+        fields.push((entry.length_field, entry.length_field + 8));
+        if entry.place == Place::Tail {
+            fields.push((entry.span.0, entry.span.1));
+        }
+    }
+    fields
+}
+
 /// Перенесённый режим лежит в хвосте файла целиком: запись ресурса указывает
 /// на хвост, длина совпадает с записанным текстом, и текст начинается с самого
 /// промпта. Проверка нужна записи: рост файла допустим только вместе с ней.
@@ -961,6 +979,35 @@ mod tests {
                 assert!(modes_present(back.as_ref()) == vec![next], "{next:?}");
             }
         }
+    }
+
+    /// Перенесённый режим отличается от эталона только известными участками:
+    /// шаблонами, полями записи ресурса, полями заголовка контейнера и хвостом.
+    /// Иначе пересборка сочла бы файл правленым чужим инструментом и требовала
+    /// бы полного отката вместо смены режима.
+    #[test]
+    fn a_relocated_mode_changes_only_known_regions() {
+        let (stock, _) = fixture_with_table(true);
+        let patched = plan(&stock, PromptMode::Argon).unwrap();
+        let mut allowed = span_positions(&stock);
+        allowed.extend(editable_fields(patched.as_ref()));
+        for range in crate::core::patchset::diff_ranges(&stock, patched.as_ref()) {
+            assert!(
+                allowed
+                    .iter()
+                    .any(|known| known.0 <= range.0 && range.1 <= known.1),
+                "{range:?} вне известных участков"
+            );
+        }
+        // Снятие режима — это запись эталона из журнала, а не правка файла:
+        // `Off` не трогает переданные байты.
+        assert_eq!(plan(patched.as_ref(), PromptMode::Off).unwrap(), patched);
+        // Перенесённый файл остаётся опознаваемым и пересобираемым.
+        assert_eq!(
+            state_for_data(patched.as_ref()),
+            PromptState::Applied(PromptMode::Argon)
+        );
+        assert!(tail_holds(patched.as_ref(), PromptMode::Argon));
     }
 
     /// Контейнер без отображаемого хвоста (нет PT_LOAD до конца файла) не

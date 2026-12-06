@@ -41,6 +41,20 @@ pub fn append_mapped(container: &[u8], payload: &[u8]) -> Result<Appended, Strin
     Ok(Appended { data, va })
 }
 
+/// Поля заголовка, которые меняются при копировании в хвост, как диапазоны
+/// `(начало, конец)`. Нужны проверке правок: после переноса ресурса файл
+/// отличается от эталона не только текстом шаблонов, но и этими полями, и
+/// пересборка обязана считать их своими.
+pub fn editable_fields(container: &[u8]) -> Vec<(usize, usize)> {
+    let Ok((_, patches, _)) = tail_patches(container, 0) else {
+        return Vec::new();
+    };
+    patches
+        .into_iter()
+        .map(|(at, _, width)| (at, at + usize::from(width)))
+        .collect()
+}
+
 /// Поля заголовка, которые нужно переписать, и адрес дописанных байтов.
 type Tail = (u64, Vec<(usize, u64, u8)>, usize);
 

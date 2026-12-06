@@ -487,12 +487,31 @@ fn recover_cli_in_dirs(dirs: &[PathBuf]) -> Result<(), String> {
 }
 
 fn unavailable_cli_search_root(error: &std::io::Error) -> bool {
-    matches!(
+    if matches!(
         error.kind(),
         std::io::ErrorKind::NotFound
             | std::io::ErrorKind::NotADirectory
             | std::io::ErrorKind::InvalidInput
-    )
+    ) {
+        return true;
+    }
+    // Windows сообщает о кривом элементе PATH своими кодами, а не `ErrorKind`:
+    // слишком длинное имя каталога тоже не должно останавливать поиск.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            ERROR_BAD_PATHNAME, ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME,
+        };
+        if error.raw_os_error().is_some_and(|code| {
+            matches!(
+                code as u32,
+                ERROR_INVALID_NAME | ERROR_BAD_PATHNAME | ERROR_FILENAME_EXCED_RANGE
+            )
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Restore claimed files before target discovery, including an explicit path

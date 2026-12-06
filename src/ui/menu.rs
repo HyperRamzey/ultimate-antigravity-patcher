@@ -2050,9 +2050,22 @@ pub fn handle_rollback() -> bool {
         return false;
     }
     let mut problems = Vec::new();
-    if let Err(error) = remove_dns_rules() {
-        attempt.record_error("network", &error, None, None);
-        problems.push(("Не удалось вернуть настройки подключения", error));
+    match remove_dns_rules() {
+        Err(error) => {
+            attempt.record_error("network", &error, None, None);
+            problems.push(("Не удалось вернуть настройки подключения", error));
+        }
+        Ok(()) => {
+            // Резервный канал и его профиль живут только на Windows: при
+            // откате они снимаются вместе с настройками подключения.
+            #[cfg(windows)]
+            if let Err(error) = crate::net::windows_connect::disable() {
+                attempt.record_error("network", &error, None, None);
+                problems.push(("Не удалось отключить резервный канал", error));
+            }
+            #[cfg(windows)]
+            crate::system::windows_connect_launch::remove_retired_browser_profile();
+        }
     }
     progress.finish(problems.is_empty());
     drop(progress);

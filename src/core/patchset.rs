@@ -284,8 +284,15 @@ pub(crate) fn rebuild(
     allowed.extend(promptmode::span_positions(&stock));
     // 3.3.1 писал промпт на байт дальше ресурса artifacts: без этого диапазона
     // выбор не пересобирался бы и требовал полного отката.
-    if promptmode::state_for_data(current).mode().is_some() {
+    if let Some(mode) = promptmode::state_for_data(current).mode() {
+        // 3.3.1 оставлял промпт на байт за ресурсом, 3.5.0 переносит длинный
+        // текст в хвост файла: и то и другое — свои правки, их диапазоны входят
+        // в разрешённые, иначе выбор нельзя было бы ни изменить, ни снять.
         allowed.extend(promptmode::legacy_tail(&stock));
+        allowed.extend(promptmode::editable_fields(current));
+        if let Ok(planned) = promptmode::plan(&stock, mode) {
+            allowed.extend(diff_ranges(&stock, planned.as_ref()));
+        }
     }
     if let Ok(plan) = patcher::plan_region(&stock, target.kind) {
         allowed.extend(diff_ranges(&stock, &plan.data));
@@ -372,6 +379,11 @@ pub(crate) fn diff_ranges(before: &[u8], after: &[u8]) -> Vec<(usize, usize)> {
             index += 1;
         }
         ranges.push((start, index));
+    }
+    // Хвост за общим префиксом — тоже изменение: у перенесённого промпта он
+    // содержит весь текст режима.
+    if after.len() != before.len() {
+        ranges.push((before.len().min(after.len()), before.len().max(after.len())));
     }
     merge(&mut ranges);
     ranges
