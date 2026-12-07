@@ -10,8 +10,8 @@
 //! так же, как для гейтов региона.
 use crate::core::detector::{FoundTarget, TargetKind};
 use crate::core::patcher::{
-    PatchOutcome, Plan, ensure_file_closed, ensure_not_symlink, operation_guard, patch_target,
-    prepare_for_write, region_gate_is_patched,
+    PatchOutcome, Plan, ensure_file_closed, ensure_not_symlink, operation_guard,
+    patch_target_while_locked, prepare_for_write, region_gate_is_patched,
 };
 use object::{Object, ObjectSection, SectionKind};
 use std::fs;
@@ -617,7 +617,7 @@ pub fn restore_target(target: &FoundTarget) -> Result<PatchOutcome, String> {
         return Err("Pi-режим: нет backup, соответствующего текущей версии. Файл сохранён.".into());
     }
     if keep_region_patch {
-        return patch_target(target);
+        return patch_target_while_locked(target);
     }
     Ok(PatchOutcome::Restored)
 }

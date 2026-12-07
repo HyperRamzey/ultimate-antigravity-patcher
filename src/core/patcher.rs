@@ -3,7 +3,7 @@ use crate::core::{
     detector::{FoundTarget, TargetKind},
     harness::{self, HarnessState},
     opcodes::*,
-    promptmode::{self, PromptMode},
+    promptmode::{self, PromptMode, PromptState},
 };
 use crate::system::journal;
 use object::{Architecture, Object, ObjectSection, SectionKind};
@@ -873,10 +873,25 @@ pub fn check_target_state(target: &FoundTarget) -> BinaryState {
 }
 
 fn state_for_data(data: &[u8], kind: TargetKind) -> BinaryState {
+    // Полная замена системного промпта и пункты clawgod живут вне гейтов региона:
+    // гейт может быть исходным, а файл — пропатченным. Без этого статус называл
+    // такой файл исходным, а откат считал его «уже исходным» и молча оставлял
+    // пресет в силе.
+    let outside_gates = matches!(promptmode::state_for_data(data), PromptState::Applied(_))
+        || matches!(
+            harness::state_for_data(data),
+            HarnessState::On | HarnessState::PartlyOn
+        )
+        || !clawgod::patched_names(data).is_empty();
     // Status needs only the counts: never build (and copy) patched bytes.
     match scan(data, kind, Mode::Count) {
         Scan::LegacyX64V1 | Scan::LegacyX64Diagnostic => BinaryState::PartiallyPatched,
-        Scan::Plan(Ok(p)) => state_from_counts(p.changes, p.existing),
+        Scan::Plan(Ok(p)) => match (state_from_counts(p.changes, p.existing), outside_gates) {
+            (BinaryState::Stock, true) => BinaryState::Patched,
+            (BinaryState::Unknown, true) => BinaryState::Patched,
+            (state, _) => state,
+        },
+        Scan::Plan(Err(_)) if outside_gates => BinaryState::Patched,
         Scan::Plan(Err(_)) => BinaryState::Unknown,
     }
 }
@@ -1047,8 +1062,13 @@ pub(crate) fn plan_region(data: &[u8], kind: TargetKind) -> Result<Plan<'_>, Str
 
 /// Истинно, когда гейт региона уже пропатчен: откат Pi-режима пересобирает его
 /// из исходного эталона, чтобы не выключить обход региона.
+/// Пропатчены именно гейты региона (а не файл вообще): замена промпта и пункты
+/// clawgod живут в других участках и не повод пересобирать гейты.
 pub(crate) fn region_gate_is_patched(data: &[u8], kind: TargetKind) -> bool {
-    state_for_data(data, kind) == BinaryState::Patched
+    matches!(
+        scan(data, kind, Mode::Count),
+        Scan::Plan(Ok(p)) if p.existing > 0 && p.changes == 0
+    )
 }
 
 pub(crate) fn ensure_file_closed(path: &Path) -> Result<(), String> {
@@ -1229,6 +1249,13 @@ fn verified_legacy_cli_backup(path: &Path, current: &[u8]) -> Option<Vec<u8>> {
 
 pub fn patch_target(target: &FoundTarget) -> Result<PatchOutcome, String> {
     let _guard = operation_guard();
+    patch_target_while_locked(target)
+}
+
+/// То же, что `patch_target`, но для вызова из кода, который уже держит
+/// `operation_guard`: блокировка не рекурсивна, и повторный вход в неё из
+/// `harness::restore_target` вешал откат Pi-режима намертво.
+pub(crate) fn patch_target_while_locked(target: &FoundTarget) -> Result<PatchOutcome, String> {
     forget_cached_states();
     #[cfg(target_os = "macos")]
     let target = &resolve_target(target)?;

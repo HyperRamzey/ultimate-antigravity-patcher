@@ -922,6 +922,171 @@ mod tests {
         );
     }
 
+    fn selection_for(id: &ItemId) -> Selection {
+        let mut selection = Selection::default();
+        match id.clone() {
+            ItemId::Region => selection.region = true,
+            ItemId::Prompt(mode) => selection.prompt = mode,
+            ItemId::Pi(name) => {
+                selection.pi.insert(name);
+            }
+            ItemId::Clawgod(name) => {
+                selection.clawgod.insert(name);
+            }
+        }
+        selection
+    }
+
+    fn state_of(target: &FoundTarget, id: &ItemId) -> ItemState {
+        inventory(std::slice::from_ref(target))
+            .into_iter()
+            .find(|item| &item.id == id)
+            .map_or(ItemState::Absent, |item| item.state())
+    }
+
+    /// Реальные сборки: `AGY_ROUND_TRIP_FIXTURES=/путь/agy,/путь/language_server`.
+    ///
+    /// Каждый пункт экрана выбора проверяется на копии официальной сборки
+    /// отдельно: применить → убедиться, что пункт распознан включённым и байты
+    /// изменились → откатить → сверить SHA-256 с исходником. Отдельно
+    /// проверяется, что два режима промпта не уживаются: второй вытесняет первый.
+    #[test]
+    #[ignore = "set AGY_ROUND_TRIP_FIXTURES to official CLI and language_server binaries"]
+    fn every_item_round_trips_on_official_builds() {
+        use crate::core::patcher::PatchOutcome;
+        use sha2::{Digest, Sha256};
+
+        let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let list = std::env::var("AGY_ROUND_TRIP_FIXTURES").expect("AGY_ROUND_TRIP_FIXTURES");
+        for path in list
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
+            let source = PathBuf::from(path);
+            let stock = fs::read(&source).unwrap();
+            let found = crate::core::detector::find_targets_in_path(&source);
+            assert_eq!(found.len(), 1, "{}: цель не распознана", source.display());
+            let kind = found[0].kind;
+            let dir = tempfile::tempdir().unwrap();
+            let copy = dir.path().join(source.file_name().unwrap());
+            fs::write(&copy, &stock).unwrap();
+            let target = FoundTarget {
+                path: copy.clone(),
+                kind,
+                name: source.display().to_string(),
+            };
+            let items: Vec<ItemId> = inventory(std::slice::from_ref(&target))
+                .into_iter()
+                .filter(|item| item.available > 0)
+                .map(|item| item.id)
+                .collect();
+            assert!(
+                !items.is_empty(),
+                "{}: ни один пункт не распознан",
+                source.display()
+            );
+            for id in &items {
+                let selection = selection_for(id);
+                let written = apply_target(&target, &selection).unwrap();
+                let patched = fs::read(&copy).unwrap();
+                let on = state_of(&target, id);
+                assert_eq!(
+                    on,
+                    ItemState::On,
+                    "{}: {id:?} не включился",
+                    source.display()
+                );
+                assert!(
+                    written > 0 || patched != stock,
+                    "{}: {id:?} ничего не записал",
+                    source.display()
+                );
+                let patched_digest = digest(&patched);
+                let outcome = patcher::restore_target(&target);
+                eprintln!(
+                    "  {id:?} pi {:?} clawgod {:?} prompt {:?} restore {:?}",
+                    harness::state_for_data(&patched),
+                    clawgod::state_for_data(&patched),
+                    promptmode::state_for_data(&patched),
+                    outcome
+                );
+                match outcome {
+                    Ok(PatchOutcome::Restored) | Ok(PatchOutcome::AlreadyStock) => {}
+                    other => panic!("{}: {id:?}: откат вернул {other:?}", source.display()),
+                }
+                let restored = fs::read(&copy).unwrap();
+                if restored != stock {
+                    let offset = restored
+                        .iter()
+                        .zip(stock.iter())
+                        .position(|(left, right)| left != right)
+                        .unwrap_or_else(|| restored.len().min(stock.len()));
+                    panic!(
+                        "{}: {id:?}: откат не вернул исходные байты (первое отличие {offset:#x}, размеры {} -> {} -> {})",
+                        source.display(),
+                        stock.len(),
+                        patched.len(),
+                        restored.len()
+                    );
+                }
+                assert_eq!(digest(&restored), digest(&stock));
+                assert_eq!(
+                    state_of(&target, id),
+                    ItemState::Off,
+                    "{}: {id:?}",
+                    source.display()
+                );
+                eprintln!(
+                    "PASS {kind:?} {id:?}: {patched_digest} -> restore {}",
+                    digest(&restored)
+                );
+            }
+            // Два режима промпта: второй вытесняет первый, откат возвращает эталон.
+            let modes: Vec<PromptMode> = items
+                .iter()
+                .filter_map(|id| match id {
+                    ItemId::Prompt(mode) => Some(*mode),
+                    _ => None,
+                })
+                .collect();
+            if modes.len() >= 2 {
+                let mut first = Selection::default();
+                first.prompt = modes[0];
+                apply_target(&target, &first).unwrap();
+                let mut second = Selection::default();
+                second.prompt = modes[1];
+                apply_target(&target, &second).unwrap();
+                assert_eq!(
+                    state_of(&target, &ItemId::Prompt(modes[0])),
+                    ItemState::Off,
+                    "{}: {} не вытеснен",
+                    source.display(),
+                    modes[0].name()
+                );
+                assert_eq!(
+                    state_of(&target, &ItemId::Prompt(modes[1])),
+                    ItemState::On,
+                    "{}: {} не включился",
+                    source.display(),
+                    modes[1].name()
+                );
+                assert!(matches!(
+                    patcher::restore_target(&target),
+                    Ok(PatchOutcome::Restored)
+                ));
+                assert_eq!(digest(&fs::read(&copy).unwrap()), digest(&stock));
+                assert_eq!(promptmode::state_for_data(&stock), PromptState::Stock);
+                eprintln!(
+                    "PASS {kind:?} prompt switch {} -> {}: restore {}",
+                    modes[0].name(),
+                    modes[1].name(),
+                    digest(&stock)
+                );
+            }
+        }
+    }
+
     #[test]
     fn diff_ranges_merges_neighbouring_changes() {
         assert_eq!(diff_ranges(b"abcd", b"abcd"), Vec::<(usize, usize)>::new());
