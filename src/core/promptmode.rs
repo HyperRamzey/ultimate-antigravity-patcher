@@ -391,16 +391,16 @@ fn tail_ends_file(data: &[u8], end: usize) -> bool {
             .is_some_and(|rest| rest.iter().all(|byte| *byte == 0))
 }
 
-/// В начале участка стоит маркер одного из режимов промпта: так выглядит
-/// только дописанный хвост с полным текстом режима.
-fn mode_marker_at(data: &[u8], start: usize) -> bool {
+/// Участок начинается с полного текста одного из режимов: так выглядит только
+/// дописанный хвост. Проверять по маркерам нельзя: у root-пресетов маркер — это
+/// вторая содержательная строка, а хвост начинается с самого текста.
+fn prompt_text_at(data: &[u8], start: usize) -> bool {
     PromptMode::ALL
         .into_iter()
-        .flat_map(|mode| mode.markers())
-        .copied()
-        .any(|marker| {
+        .filter_map(|mode| mode.prompt())
+        .any(|prompt| {
             data.get(start..)
-                .is_some_and(|rest| rest.starts_with(marker))
+                .is_some_and(|rest| rest.starts_with(prompt.as_bytes()))
         })
 }
 
@@ -431,10 +431,10 @@ fn entry_at(
                 span
             } else if blanked(data, start, end) {
                 (start, end)
-            } else if tail_ends_file(data, end) && mode_marker_at(data, start) {
+            } else if tail_ends_file(data, end) && prompt_text_at(data, start) {
                 // PE расширяет последнюю секцию до конца файла, поэтому
                 // дописанный хвост оказывается внутри секции. От шаблона его
-                // отличает маркер режима и позиция в самом конце файла.
+                // отличает полный текст режима в начале участка.
                 return Some(Entry {
                     name: template.name,
                     span: (start, end),
