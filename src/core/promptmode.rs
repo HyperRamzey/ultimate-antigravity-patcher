@@ -381,6 +381,29 @@ fn blanked(data: &[u8], start: usize, end: usize) -> bool {
         && slot[4..slot.len() - 4].iter().all(|byte| *byte == b' ')
 }
 
+/// Хвост заканчивает файл. PE дополняет последнюю секцию до FileAlignment,
+/// поэтому за текстом может стоять до `TAIL_SLACK` нулевых байт — они не часть
+/// ресурса и не должны считаться текстом режима.
+fn tail_ends_file(data: &[u8], end: usize) -> bool {
+    data.len().saturating_sub(end) <= TAIL_SLACK
+        && data
+            .get(end..)
+            .is_some_and(|rest| rest.iter().all(|byte| *byte == 0))
+}
+
+/// В начале участка стоит маркер одного из режимов промпта: так выглядит
+/// только дописанный хвост с полным текстом режима.
+fn mode_marker_at(data: &[u8], start: usize) -> bool {
+    PromptMode::ALL
+        .into_iter()
+        .flat_map(|mode| mode.markers())
+        .copied()
+        .any(|marker| {
+            data.get(start..)
+                .is_some_and(|rest| rest.starts_with(marker))
+        })
+}
+
 /// Запись по адресу содержимого: обычный участок или дописанный хвост.
 ///
 /// У хвоста нет якоря шаблона (там лежит полный текст режима), поэтому его
@@ -403,8 +426,26 @@ fn entry_at(
         // Уже заменённый шаблон якоря не содержит: его участок узнаётся по
         // пустому комментарию той же длины. Так пересборка из пропатченного
         // файла продолжает видеть все пять ресурсов.
-        Place::Section => checked_span(data, template, start, length)
-            .or_else(|| blanked(data, start, end).then_some((start, end)))?,
+        Place::Section => {
+            if let Some(span) = checked_span(data, template, start, length) {
+                span
+            } else if blanked(data, start, end) {
+                (start, end)
+            } else if tail_ends_file(data, end) && mode_marker_at(data, start) {
+                // PE расширяет последнюю секцию до конца файла, поэтому
+                // дописанный хвост оказывается внутри секции. От шаблона его
+                // отличает маркер режима и позиция в самом конце файла.
+                return Some(Entry {
+                    name: template.name,
+                    span: (start, end),
+                    content_field,
+                    length_field,
+                    place: Place::Tail,
+                });
+            } else {
+                return None;
+            }
+        }
         // Дописанный хвост: длина и адрес подтверждают запись, а содержимое
         // обязано быть непустым (нулевой участок — это не наш текст).
         Place::Tail => {
@@ -659,6 +700,12 @@ fn padded(text: &[u8], len: usize) -> Result<Vec<u8>, String> {
 /// Ёмкость хвоста: самый длинный текст режима вместе с комментарием-дополнением.
 /// Хвост выделяется сразу на неё, поэтому переключение между режимами не растит
 /// файл повторно.
+/// Запас сверх `tail_reserve` на выравнивание контейнера: PE дополняет секцию
+/// до FileAlignment (0x200), ELF — до 0x1000, Mach-O — до размера страницы
+/// (0x4000). Запись обрезанного текста в хвост растит файл на reserve плюс это
+/// дополнение, и сторож в `patchset::rebuild` обязан знать про запас.
+pub(crate) const TAIL_SLACK: usize = 0x4000;
+
 pub(crate) fn tail_reserve() -> usize {
     PromptMode::ALL
         .into_iter()
@@ -700,7 +747,7 @@ pub(crate) fn tail_holds(data: &[u8], mode: PromptMode) -> bool {
         return false;
     };
     entry.place == Place::Tail
-        && entry.span.1 == data.len()
+        && tail_ends_file(data, entry.span.1)
         && entry.span.1 - entry.span.0 == tail_reserve()
         && data
             .get(entry.span.0..entry.span.0 + prompt.len())
@@ -1249,7 +1296,7 @@ mod tests {
                     // PE дополняет хвост до выравнивания файла.
                     let growth = patched.len() - stock.len();
                     assert!(
-                        (tail_reserve()..=tail_reserve() + 0x1000).contains(&growth),
+                        (tail_reserve()..=tail_reserve() + TAIL_SLACK).contains(&growth),
                         "{path}: {mode:?} хвост {growth} байт"
                     );
                     assert_eq!(

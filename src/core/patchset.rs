@@ -334,7 +334,7 @@ pub(crate) fn rebuild(
         Some(0) => {}
         Some(growth)
             if selection.prompt != PromptMode::Off
-                && growth <= promptmode::tail_reserve()
+                && growth <= promptmode::tail_reserve() + promptmode::TAIL_SLACK
                 && promptmode::tail_holds(&data, selection.prompt) => {}
         _ => return Err("изменён размер файла; запись отменена".into()),
     }
@@ -1051,11 +1051,15 @@ mod tests {
                 })
                 .collect();
             if modes.len() >= 2 {
-                let mut first = Selection::default();
-                first.prompt = modes[0];
+                let first = Selection {
+                    prompt: modes[0],
+                    ..Default::default()
+                };
                 apply_target(&target, &first).unwrap();
-                let mut second = Selection::default();
-                second.prompt = modes[1];
+                let second = Selection {
+                    prompt: modes[1],
+                    ..Default::default()
+                };
                 apply_target(&target, &second).unwrap();
                 assert_eq!(
                     state_of(&target, &ItemId::Prompt(modes[0])),
