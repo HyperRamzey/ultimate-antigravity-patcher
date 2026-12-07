@@ -154,6 +154,197 @@ impl PromptMode {
             PromptMode::Hydrogen => &[HYDROGEN_MARKER],
         }
     }
+
+    /// Агентский промпт: задаёт цикл работы и снимает ограничения шаблонов.
+    pub fn is_agent(self) -> bool {
+        matches!(self, PromptMode::Pi | PromptMode::Clawgod)
+    }
+
+    /// Root-пресет: та же замена шаблонов, но со своей политикой.
+    pub fn is_root(self) -> bool {
+        matches!(
+            self,
+            PromptMode::Argon | PromptMode::Carbon | PromptMode::Neon | PromptMode::Hydrogen
+        )
+    }
+}
+
+/// Режимы каждой семьи. Внутри семьи действует ровно один режим, между семьями
+/// режимы складываются: агентский промпт важнее root-пресета, а root-пресет
+/// важнее исходного промпта Antigravity.
+pub const AGENT_MODES: [PromptMode; 3] = [PromptMode::Off, PromptMode::Pi, PromptMode::Clawgod];
+pub const ROOT_MODES: [PromptMode; 5] = [
+    PromptMode::Off,
+    PromptMode::Argon,
+    PromptMode::Carbon,
+    PromptMode::Neon,
+    PromptMode::Hydrogen,
+];
+
+/// Сложенный промпт: агентский режим и root-пресет независимы.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Prompt {
+    pub agent: PromptMode,
+    pub root: PromptMode,
+}
+
+impl Prompt {
+    /// Исходный промпт Antigravity: ничего не заменяется.
+    pub const OFF: Prompt = Prompt {
+        agent: PromptMode::Off,
+        root: PromptMode::Off,
+    };
+
+    /// Все наборы экрана выбора: три агентских режима на пять root-пресетов.
+    pub fn combinations() -> impl Iterator<Item = Prompt> {
+        AGENT_MODES.into_iter().flat_map(|agent| {
+            ROOT_MODES
+                .into_iter()
+                .map(move |root| Prompt { agent, root })
+        })
+    }
+
+    pub fn is_off(self) -> bool {
+        self.agent == PromptMode::Off && self.root == PromptMode::Off
+    }
+
+    /// Выбран ли режим в своём семействе.
+    pub fn has(self, mode: PromptMode) -> bool {
+        match mode {
+            PromptMode::Off => self.is_off(),
+            mode if mode.is_agent() => self.agent == mode,
+            mode => self.root == mode,
+        }
+    }
+
+    /// Выбрать режим в его семействе, не трогая соседнее.
+    pub fn with(self, mode: PromptMode) -> Prompt {
+        match mode {
+            PromptMode::Off => self,
+            mode if mode.is_agent() => Prompt {
+                agent: mode,
+                ..self
+            },
+            mode => Prompt { root: mode, ..self },
+        }
+    }
+
+    /// Снять режим в его семействе.
+    pub fn without(self, mode: PromptMode) -> Prompt {
+        match mode {
+            PromptMode::Off => self,
+            mode if mode.is_agent() && self.agent == mode => Prompt {
+                agent: PromptMode::Off,
+                ..self
+            },
+            mode if mode.is_root() && self.root == mode => Prompt {
+                root: PromptMode::Off,
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    /// Отметить или снять пункт: повторное нажатие снимает режим.
+    pub fn toggle(self, mode: PromptMode) -> Prompt {
+        if self.has(mode) {
+            self.without(mode)
+        } else {
+            self.with(mode)
+        }
+    }
+
+    /// Имя набора для профиля и журнала: `pi`, `root-argon`, `pi+root-argon`.
+    pub fn name(self) -> String {
+        match (self.agent, self.root) {
+            (PromptMode::Off, PromptMode::Off) => "off".to_string(),
+            (agent, PromptMode::Off) => agent.name().to_string(),
+            (PromptMode::Off, root) => root.name().to_string(),
+            (agent, root) => format!("{}+{}", agent.name(), root.name()),
+        }
+    }
+
+    /// Подпись набора для экранов.
+    pub fn title(self) -> String {
+        match (self.agent, self.root) {
+            (PromptMode::Off, PromptMode::Off) => "Исходный промпт".to_string(),
+            (agent, PromptMode::Off) => agent.title().to_string(),
+            (PromptMode::Off, root) => root.title().to_string(),
+            (agent, root) => format!("{} + {}", agent.title(), root.title()),
+        }
+    }
+
+    /// Режимы набора в порядке записи: сначала агентский, затем root-пресет.
+    pub fn modes(self) -> impl Iterator<Item = PromptMode> {
+        [self.agent, self.root]
+            .into_iter()
+            .filter(|mode| *mode != PromptMode::Off)
+    }
+
+    /// Текст, который будет записан в шаблон-носитель, и отброшенные повторы.
+    pub fn composition(self) -> Option<Composition> {
+        compose(self.agent, self.root)
+    }
+
+    /// Готовый текст набора; `None` — набор пуст.
+    pub fn text(self) -> Option<String> {
+        Some(self.composition()?.text)
+    }
+}
+
+/// Сложенный текст промпта и строки root-пресета, которые не продублированы.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composition {
+    pub text: String,
+    /// Строки root-пресета, уже присутствовавшие в агентском промпте.
+    pub deduped: Vec<String>,
+}
+
+/// Сложение двух текстов. Оба исходника остаются байт-в-байт: меняется только
+/// стык (ровно одна пустая строка) и повторы строк root-пресета, которые уже
+/// есть в агентском промпте. Агентский промпт важнее root-пресета, поэтому
+/// дубликат остаётся в его редакции.
+fn compose(agent: PromptMode, root: PromptMode) -> Option<Composition> {
+    match (agent.prompt(), root.prompt()) {
+        (None, None) => None,
+        (Some(text), None) | (None, Some(text)) => Some(Composition {
+            text: text.to_string(),
+            deduped: Vec::new(),
+        }),
+        (Some(agent_text), Some(root_text)) => {
+            let (kept, deduped) = without_repeats(agent_text, root_text);
+            let mut text = String::with_capacity(agent_text.len() + kept.len() + 2);
+            text.push_str(agent_text.trim_end_matches('\n'));
+            text.push_str("\n\n");
+            text.push_str(&kept);
+            Some(Composition { text, deduped })
+        }
+    }
+}
+
+/// Root-пресет без строк, которые уже есть в агентском промпте. Пустые строки
+/// сохраняются: они держат разметку, а не повторяют текст.
+fn without_repeats(base: &str, extra: &str) -> (String, Vec<String>) {
+    let known: std::collections::HashSet<&str> = base
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut deduped: Vec<String> = Vec::new();
+    for line in extra.lines() {
+        let trimmed = line.trim_end();
+        if !trimmed.is_empty() && known.contains(trimmed) {
+            deduped.push(trimmed.to_string());
+            continue;
+        }
+        kept.push(trimmed);
+    }
+    let mut text = kept.join("\n");
+    if extra.ends_with('\n') {
+        text.push('\n');
+    }
+    (text, deduped)
 }
 
 /// Состояние шаблонов промпта в конкретном файле.
@@ -161,27 +352,27 @@ impl PromptMode {
 pub enum PromptState {
     /// Исходные шаблоны Antigravity на месте.
     Stock,
-    /// Уже включён один из режимов.
-    Applied(PromptMode),
+    /// Уже включён набор: агентский режим, root-пресет или оба.
+    Applied(Prompt),
     /// Ни исходных якорей, ни маркеров режима: версия не поддерживается.
     Unknown,
 }
 
 impl PromptState {
-    /// Включённый режим, если он есть.
-    pub fn mode(self) -> Option<PromptMode> {
+    /// Включённый набор, если он есть.
+    pub fn prompt(self) -> Option<Prompt> {
         match self {
-            PromptState::Applied(mode) => Some(mode),
+            PromptState::Applied(prompt) => Some(prompt),
             PromptState::Stock | PromptState::Unknown => None,
         }
     }
 
-    /// Состояние, соответствующее выбранному режиму.
-    pub fn from_mode(mode: PromptMode) -> PromptState {
-        if mode == PromptMode::Off {
+    /// Состояние, соответствующее выбранному набору.
+    pub fn from_prompt(prompt: Prompt) -> PromptState {
+        if prompt.is_off() {
             PromptState::Stock
         } else {
-            PromptState::Applied(mode)
+            PromptState::Applied(prompt)
         }
     }
 }
@@ -431,16 +622,21 @@ fn entry_at(
                 span
             } else if blanked(data, start, end) {
                 (start, end)
-            } else if tail_ends_file(data, end) && prompt_text_at(data, start) {
-                // PE расширяет последнюю секцию до конца файла, поэтому
-                // дописанный хвост оказывается внутри секции. От шаблона его
-                // отличает полный текст режима в начале участка.
+            } else if prompt_text_at(data, start) {
+                // В шаблон записан текст набора: у короткого набора он лежит на
+                // месте, у длинного — в дописанном хвосте. PE расширяет
+                // последнюю секцию до конца файла, поэтому длинный хвост тоже
+                // попадает в секцию — но только он заканчивает файл.
                 return Some(Entry {
                     name: template.name,
                     span: (start, end),
                     content_field,
                     length_field,
-                    place: Place::Tail,
+                    place: if tail_ends_file(data, end) {
+                        Place::Tail
+                    } else {
+                        Place::Section
+                    },
                 });
             } else {
                 return None;
@@ -649,13 +845,34 @@ pub(crate) fn mode_text_present(data: &[u8]) -> bool {
 }
 
 pub fn state_for_data(data: &[u8]) -> PromptState {
-    match modes_present(data) {
-        modes if modes.len() == 1 => PromptState::Applied(modes[0]),
-        // Два маркера сразу означают испорченный файл, а не выбранный режим.
-        modes if modes.len() > 1 => PromptState::Unknown,
-        _ if stock_present(data) => PromptState::Stock,
-        _ => PromptState::Unknown,
+    let present = modes_present(data);
+    let agents = present.iter().filter(|mode| mode.is_agent()).count();
+    let roots = present.iter().filter(|mode| mode.is_root()).count();
+    // Два режима одной семьи означают испорченный файл, а не выбранный набор:
+    // агентский режим и root-пресет, наоборот, складываются штатно.
+    if agents > 1 || roots > 1 {
+        return PromptState::Unknown;
     }
+    let prompt = Prompt {
+        agent: present
+            .iter()
+            .copied()
+            .find(|mode| mode.is_agent())
+            .unwrap_or(PromptMode::Off),
+        root: present
+            .iter()
+            .copied()
+            .find(|mode| mode.is_root())
+            .unwrap_or(PromptMode::Off),
+    };
+    if prompt.is_off() {
+        return if stock_present(data) {
+            PromptState::Stock
+        } else {
+            PromptState::Unknown
+        };
+    }
+    PromptState::Applied(prompt)
 }
 
 /// Состояние режима в файле по пути; `None`, если файл не читается.
@@ -664,17 +881,11 @@ pub fn state_for_path(path: &std::path::Path) -> Option<PromptState> {
 }
 
 /// Подпись состояния для диагностики.
-pub fn state_label(state: PromptState) -> &'static str {
+pub fn state_label(state: PromptState) -> String {
     match state {
-        PromptState::Stock => "выключен",
-        PromptState::Applied(PromptMode::Pi) => "включён: pi",
-        PromptState::Applied(PromptMode::Clawgod) => "включён: clawgod",
-        PromptState::Applied(PromptMode::Argon) => "включён: root-argon",
-        PromptState::Applied(PromptMode::Carbon) => "включён: root-carbon",
-        PromptState::Applied(PromptMode::Neon) => "включён: root-neon",
-        PromptState::Applied(PromptMode::Hydrogen) => "включён: root-hydrogen",
-        PromptState::Applied(PromptMode::Off) => "выключен",
-        PromptState::Unknown => "нужна проверка",
+        PromptState::Stock => "выключен".to_string(),
+        PromptState::Applied(prompt) => format!("включён: {}", prompt.name()),
+        PromptState::Unknown => "нужна проверка".to_string(),
     }
 }
 
@@ -707,12 +918,14 @@ fn padded(text: &[u8], len: usize) -> Result<Vec<u8>, String> {
 pub(crate) const TAIL_SLACK: usize = 0x4000;
 
 pub(crate) fn tail_reserve() -> usize {
-    PromptMode::ALL
-        .into_iter()
-        .filter_map(|mode| mode.prompt())
-        .map(|prompt| prompt.len() + 8)
-        .max()
-        .unwrap_or(0)
+    static RESERVE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *RESERVE.get_or_init(|| {
+        Prompt::combinations()
+            .filter_map(|prompt| prompt.text())
+            .map(|text| text.len() + 8)
+            .max()
+            .unwrap_or(0)
+    })
 }
 
 /// Участки вне шаблонов, которые меняет перенос режима: поля записи ресурса
@@ -736,8 +949,8 @@ pub(crate) fn editable_fields(data: &[u8]) -> Vec<(usize, usize)> {
 /// Перенесённый режим лежит в хвосте файла целиком: запись ресурса указывает
 /// на хвост, длина совпадает с записанным текстом, и текст начинается с самого
 /// промпта. Проверка нужна записи: рост файла допустим только вместе с ней.
-pub(crate) fn tail_holds(data: &[u8], mode: PromptMode) -> bool {
-    let Some(prompt) = mode.prompt() else {
+pub(crate) fn tail_holds(data: &[u8], prompt: Prompt) -> bool {
+    let Some(text) = prompt.text() else {
         return false;
     };
     let Some(entries) = table_entries(data) else {
@@ -750,11 +963,58 @@ pub(crate) fn tail_holds(data: &[u8], mode: PromptMode) -> bool {
         && tail_ends_file(data, entry.span.1)
         && entry.span.1 - entry.span.0 == tail_reserve()
         && data
-            .get(entry.span.0..entry.span.0 + prompt.len())
-            .is_some_and(|span| span == prompt.as_bytes())
+            .get(entry.span.0..entry.span.0 + text.len())
+            .is_some_and(|span| span == text.as_bytes())
         && data
             .get(entry.span.1 - 4..entry.span.1)
             .is_some_and(|tail| tail == b"*/}}")
+}
+
+/// Текст промпта, записанный в шаблоне-носителе: исходный шаблон Antigravity
+/// или текст включённого набора. Дополнение `{{/* ... */}}` отбрасывается.
+pub fn host_text(data: &[u8]) -> Option<String> {
+    let entries = table_entries(data)?;
+    let entry = host(&entries)?;
+    let slot = data.get(entry.span.0..entry.span.1)?;
+    Some(String::from_utf8_lossy(strip_padding(slot)).into_owned())
+}
+
+/// Весь поведенческий промпт: все пять шаблонов под своими заголовками.
+/// Именно эта область меняется и заменой промпта, и точечными директивами,
+/// поэтому просмотр считает различие по ней — один и тот же вид для любого пункта.
+pub fn prompt_text(data: &[u8]) -> Option<String> {
+    let entries = table_entries(data);
+    let mut out = String::new();
+    for template in TEMPLATES {
+        let (start, end) = locate_with(entries.as_deref(), data, template).ok()?;
+        let slot = data.get(start..end)?;
+        out.push_str("=== ");
+        out.push_str(&format!("{}.tmpl", template.name));
+        out.push_str(" ===\n");
+        out.push_str(&String::from_utf8_lossy(strip_padding(slot)));
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    Some(out)
+}
+
+/// Участок без дополняющего комментария `{{/* ... */}}`.
+fn strip_padding(slot: &[u8]) -> &[u8] {
+    let mut last = None;
+    let mut from = 0;
+    while let Some(found) = find(slot, b"{{/*", from) {
+        last = Some(found);
+        from = found + 1;
+    }
+    let Some(at) = last else {
+        return slot;
+    };
+    let rest = &slot[at..];
+    let padded = rest.len() >= 8
+        && rest.ends_with(b"*/}}")
+        && rest[4..rest.len() - 4].iter().all(|byte| *byte == b' ');
+    if padded { &slot[..at] } else { slot }
 }
 
 /// План замены: исходные байты не меняются, возвращается копия с шаблонами.
@@ -764,14 +1024,11 @@ pub(crate) fn tail_holds(data: &[u8], mode: PromptMode) -> bool {
 /// получает новый адрес и длину, поэтому загрузчик читает полный текст без
 /// обрезки. Хвост выделяется с запасом и переиспользуется, пока в него
 /// помещается следующий режим.
-pub fn plan(data: &[u8], mode: PromptMode) -> Result<Cow<'_, [u8]>, String> {
-    if mode == PromptMode::Off {
+pub fn plan(data: &[u8], prompt: Prompt) -> Result<Cow<'_, [u8]>, String> {
+    let Some(text) = prompt.text() else {
         return Ok(Cow::Borrowed(data));
-    }
-    let prompt = mode
-        .prompt()
-        .ok_or_else(|| "режим промпта не выбран".to_string())?;
-    if prompt.is_empty() || prompt.contains("{{") || prompt.contains('\0') {
+    };
+    if text.is_empty() || text.contains("{{") || text.contains('\0') {
         return Err("текст режима содержит управляющие последовательности шаблона".into());
     }
     let entries = table_entries(data);
@@ -804,9 +1061,9 @@ pub fn plan(data: &[u8], mode: PromptMode) -> Result<Cow<'_, [u8]>, String> {
             .copy_from_slice(&padded(b"", end - start)?);
     }
     let capacity = host_span.1 - host_span.0;
-    if prompt.len() + 8 <= capacity {
+    if text.len() + 8 <= capacity {
         // Текст помещается в текущий участок: длина файла не меняется.
-        let body = padded(prompt.as_bytes(), capacity)?;
+        let body = padded(text.as_bytes(), capacity)?;
         output
             .get_mut(host_span.0..host_span.1)
             .ok_or("Шаблон выходит за пределы секции")?
@@ -816,12 +1073,12 @@ pub fn plan(data: &[u8], mode: PromptMode) -> Result<Cow<'_, [u8]>, String> {
     let entry = host_entry.ok_or_else(|| {
         format!(
             "текст режима ({} байт) не помещается в участок {capacity} байт, а таблица ресурсов не разобрана",
-            prompt.len()
+            text.len()
         )
     })?;
-    // Хвост выделяется с запасом: следующий режим, скорее всего, влезет в него.
-    let reserve = tail_reserve().max(prompt.len() + 8);
-    let appended = image::append_mapped(&output, &padded(prompt.as_bytes(), reserve)?)?;
+    // Хвост выделяется с запасом: следующий набор, скорее всего, влезет в него.
+    let reserve = tail_reserve().max(text.len() + 8);
+    let appended = image::append_mapped(&output, &padded(text.as_bytes(), reserve)?)?;
     output = appended.data;
     write_field(&mut output, entry.content_field, appended.va)?;
     write_field(&mut output, entry.length_field, reserve as u64)?;
@@ -930,24 +1187,24 @@ mod tests {
             assert_eq!(entry.place, Place::Section);
             assert_eq!(entry.content_field, entry.length_field - 8);
         }
-        let patched = plan(&elf, PromptMode::Pi).unwrap();
+        let patched = plan(&elf, Prompt::OFF.with(PromptMode::Pi)).unwrap();
         assert_eq!(patched.len(), elf.len());
         assert_eq!(
             state_for_data(patched.as_ref()),
-            PromptState::Applied(PromptMode::Pi)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Pi))
         );
     }
 
     #[test]
     fn replaces_every_behavioural_template_and_keeps_size() {
         let stock = fixture();
-        let plan = plan(&stock, PromptMode::Pi).unwrap();
+        let plan = plan(&stock, Prompt::OFF.with(PromptMode::Pi)).unwrap();
         assert_eq!(plan.len(), stock.len());
         assert!(matches!(plan, Cow::Owned(_)));
         let patched = plan.as_ref();
         assert_eq!(
             state_for_data(patched),
-            PromptState::Applied(PromptMode::Pi)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Pi))
         );
         assert!(!stock_present(patched));
         // Полный текст режима лежит в шаблоне-носителе.
@@ -970,10 +1227,10 @@ mod tests {
     #[test]
     fn clawgod_fits_the_host_and_is_detected() {
         let stock = fixture();
-        let patched = plan(&stock, PromptMode::Clawgod).unwrap();
+        let patched = plan(&stock, Prompt::OFF.with(PromptMode::Clawgod)).unwrap();
         assert_eq!(
             state_for_data(patched.as_ref()),
-            PromptState::Applied(PromptMode::Clawgod)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Clawgod))
         );
         let (start, end) = host_span_of(&stock);
         assert!(CLAWGOD_PROMPT.len() + 8 <= end - start);
@@ -984,9 +1241,12 @@ mod tests {
     fn short_root_presets_keep_the_file_size() {
         let stock = fixture();
         for mode in [PromptMode::Carbon, PromptMode::Hydrogen] {
-            let patched = plan(&stock, mode).unwrap();
+            let patched = plan(&stock, Prompt::OFF.with(mode)).unwrap();
             assert_eq!(patched.len(), stock.len(), "{mode:?}");
-            assert_eq!(state_for_data(patched.as_ref()), PromptState::Applied(mode));
+            assert_eq!(
+                state_for_data(patched.as_ref()),
+                PromptState::Applied(Prompt::OFF.with(mode))
+            );
             assert!(modes_present(patched.as_ref()) == vec![mode], "{mode:?}");
         }
     }
@@ -1006,23 +1266,32 @@ mod tests {
                 .unwrap();
             let prompt = mode.prompt().unwrap();
             assert!(prompt.len() > capacity, "{mode:?} должен не помещаться");
-            let patched = plan(&stock, mode).unwrap();
+            let patched = plan(&stock, Prompt::OFF.with(mode)).unwrap();
             assert_eq!(patched.len(), stock.len() + tail_reserve(), "{mode:?}");
-            assert_eq!(state_for_data(patched.as_ref()), PromptState::Applied(mode));
+            assert_eq!(
+                state_for_data(patched.as_ref()),
+                PromptState::Applied(Prompt::OFF.with(mode))
+            );
             assert!(modes_present(patched.as_ref()) == vec![mode], "{mode:?}");
             // Полный текст лежит в хвосте, байт в байт.
             assert_eq!(
                 &patched[stock.len()..stock.len() + prompt.len()],
                 prompt.as_bytes()
             );
-            assert!(tail_holds(patched.as_ref(), mode), "{mode:?}");
+            assert!(
+                tail_holds(patched.as_ref(), Prompt::OFF.with(mode)),
+                "{mode:?}"
+            );
             // Участок носителя больше не описывает текст режима.
             assert!(!stock_present(patched.as_ref()));
             // Следующий режим переиспользует хвост: файл не растёт.
             for next in [PromptMode::Neon, PromptMode::Carbon, PromptMode::Hydrogen] {
-                let back = plan(patched.as_ref(), next).unwrap();
+                let back = plan(patched.as_ref(), Prompt::OFF.with(next)).unwrap();
                 assert_eq!(back.len(), patched.len(), "{next:?} после {mode:?}");
-                assert_eq!(state_for_data(back.as_ref()), PromptState::Applied(next));
+                assert_eq!(
+                    state_for_data(back.as_ref()),
+                    PromptState::Applied(Prompt::OFF.with(next))
+                );
                 assert!(modes_present(back.as_ref()) == vec![next], "{next:?}");
             }
         }
@@ -1035,7 +1304,7 @@ mod tests {
     #[test]
     fn a_relocated_mode_changes_only_known_regions() {
         let (stock, _) = fixture_with_table(true);
-        let patched = plan(&stock, PromptMode::Argon).unwrap();
+        let patched = plan(&stock, Prompt::OFF.with(PromptMode::Argon)).unwrap();
         let mut allowed = span_positions(&stock);
         allowed.extend(editable_fields(patched.as_ref()));
         for range in crate::core::patchset::diff_ranges(&stock, patched.as_ref()) {
@@ -1048,13 +1317,16 @@ mod tests {
         }
         // Снятие режима — это запись эталона из журнала, а не правка файла:
         // `Off` не трогает переданные байты.
-        assert_eq!(plan(patched.as_ref(), PromptMode::Off).unwrap(), patched);
+        assert_eq!(plan(patched.as_ref(), Prompt::OFF).unwrap(), patched);
         // Перенесённый файл остаётся опознаваемым и пересобираемым.
         assert_eq!(
             state_for_data(patched.as_ref()),
-            PromptState::Applied(PromptMode::Argon)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Argon))
         );
-        assert!(tail_holds(patched.as_ref(), PromptMode::Argon));
+        assert!(tail_holds(
+            patched.as_ref(),
+            Prompt::OFF.with(PromptMode::Argon)
+        ));
     }
 
     /// Контейнер без отображаемого хвоста (нет PT_LOAD до конца файла) не
@@ -1062,10 +1334,10 @@ mod tests {
     #[test]
     fn a_container_without_a_tail_region_fails_closed() {
         let (stock, _) = fixture_with_table(false);
-        let error = plan(&stock, PromptMode::Argon).unwrap_err();
+        let error = plan(&stock, Prompt::OFF.with(PromptMode::Argon)).unwrap_err();
         assert!(error.contains("PT_LOAD"), "{error}");
         // Короткий режим по-прежнему пишется на месте.
-        let patched = plan(&stock, PromptMode::Carbon).unwrap();
+        let patched = plan(&stock, Prompt::OFF.with(PromptMode::Carbon)).unwrap();
         assert_eq!(patched.len(), stock.len());
     }
 
@@ -1087,11 +1359,11 @@ mod tests {
         }
         let (_, end) = locate(&stock, host).unwrap();
         assert_eq!(&stock[end - host.ends[1].len()..end], host.ends[1]);
-        let patched = plan(&stock, PromptMode::Clawgod).unwrap();
+        let patched = plan(&stock, Prompt::OFF.with(PromptMode::Clawgod)).unwrap();
         assert_eq!(patched.len(), stock.len());
         assert_eq!(
             state_for_data(patched.as_ref()),
-            PromptState::Applied(PromptMode::Clawgod)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Clawgod))
         );
     }
 
@@ -1127,7 +1399,7 @@ mod tests {
         }
         let (start, end) = locate(&stock, host).unwrap();
         assert_eq!(&stock[end..end + 2], b"\n<");
-        let patched = plan(&stock, PromptMode::Clawgod).unwrap();
+        let patched = plan(&stock, Prompt::OFF.with(PromptMode::Clawgod)).unwrap();
         assert_eq!(patched.len(), stock.len());
         // Загрузчик читает ровно ресурс: разделитель остаётся за его
         // границей, а комментарий заканчивается целым `*/}}`.
@@ -1141,7 +1413,9 @@ mod tests {
     #[test]
     fn a_legacy_clawgod_patch_is_still_detected() {
         let stock = fixture();
-        let mut patched = plan(&stock, PromptMode::Clawgod).unwrap().into_owned();
+        let mut patched = plan(&stock, Prompt::OFF.with(PromptMode::Clawgod))
+            .unwrap()
+            .into_owned();
         let (start, end) = host_span_of(&stock);
         // Старый выпуск начинал промпт со старого маркера; повторяем это вручную.
         assert!(CLAWGOD_LEGACY_MARKER.len() <= end - start);
@@ -1151,13 +1425,13 @@ mod tests {
         assert!(find(&patched, CLAWGOD_MARKER, 0).is_none());
         assert_eq!(
             state_for_data(&patched),
-            PromptState::Applied(PromptMode::Clawgod)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Clawgod))
         );
         assert!(mode_text_present(&patched));
-        let current = plan(&stock, PromptMode::Clawgod).unwrap();
+        let current = plan(&stock, Prompt::OFF.with(PromptMode::Clawgod)).unwrap();
         assert_eq!(
             state_for_data(current.as_ref()),
-            PromptState::Applied(PromptMode::Clawgod)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Clawgod))
         );
     }
 
@@ -1167,7 +1441,7 @@ mod tests {
         let host = TEMPLATES.iter().find(|t| t.name == HOST).unwrap();
         let at = find(&stock, host.start, 0).unwrap();
         stock[at] = b'X';
-        let error = plan(&stock, PromptMode::Pi).unwrap_err();
+        let error = plan(&stock, Prompt::OFF.with(PromptMode::Pi)).unwrap_err();
         assert!(error.contains("artifacts"), "{error}");
     }
 
@@ -1177,7 +1451,7 @@ mod tests {
         let identity = TEMPLATES.iter().find(|t| t.name == "identity").unwrap();
         stock.extend_from_slice(identity.start);
         stock.extend_from_slice(identity.ends[0]);
-        let error = plan(&stock, PromptMode::Pi).unwrap_err();
+        let error = plan(&stock, Prompt::OFF.with(PromptMode::Pi)).unwrap_err();
         assert!(error.contains("неоднозначен"), "{error}");
     }
 
@@ -1224,6 +1498,78 @@ mod tests {
         }
     }
 
+    /// Сложение двух промптов: оба исходника остаются байт-в-байт, меняется
+    /// только стык (одна пустая строка) и повторы строк root-пресета.
+    #[test]
+    fn composition_keeps_both_prompts_byte_exact() {
+        for agent in [PromptMode::Pi, PromptMode::Clawgod] {
+            for root in [
+                PromptMode::Argon,
+                PromptMode::Carbon,
+                PromptMode::Neon,
+                PromptMode::Hydrogen,
+            ] {
+                let composition = Prompt { agent, root }.composition().unwrap();
+                let agent_text = agent.prompt().unwrap();
+                let root_text = root.prompt().unwrap();
+                let head = agent_text.trim_end_matches('\n');
+                assert!(
+                    composition.text.starts_with(head),
+                    "{agent:?}+{root:?}: агентский промпт изменён"
+                );
+                let rest = &composition.text[head.len()..];
+                assert!(
+                    rest.starts_with("\n\n"),
+                    "{agent:?}+{root:?}: стык не одна строка"
+                );
+                // Каждая оставшаяся строка root-пресета взята из него дословно,
+                // и ни одна не повторяет агентский промпт.
+                let agent_lines: std::collections::HashSet<&str> =
+                    agent_text.lines().map(str::trim_end).collect();
+                let root_lines: std::collections::HashSet<&str> =
+                    root_text.lines().map(str::trim_end).collect();
+                for line in rest[2..].lines() {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    assert!(
+                        root_lines.contains(line),
+                        "{agent:?}+{root:?}: чужая строка {line:?}"
+                    );
+                    assert!(
+                        !agent_lines.contains(line),
+                        "{agent:?}+{root:?}: повтор агентской строки {line:?}"
+                    );
+                }
+                // Отброшенные строки действительно есть в агентском промпте.
+                for line in &composition.deduped {
+                    assert!(agent_lines.contains(line.as_str()), "{line:?}");
+                }
+            }
+        }
+    }
+
+    /// Число строк в сложенном тексте = сумма строк обоих промптов минус повторы.
+    #[test]
+    fn composition_accounts_for_every_source_line() {
+        for prompt in Prompt::combinations().filter(|prompt| !prompt.is_off()) {
+            let composition = prompt.composition().unwrap();
+            let both = prompt.agent != PromptMode::Off && prompt.root != PromptMode::Off;
+            let expected: usize = prompt
+                .modes()
+                .map(|mode| mode.prompt().unwrap().lines().count())
+                .sum::<usize>()
+                + usize::from(both)
+                - composition.deduped.len();
+            assert_eq!(
+                composition.text.lines().count(),
+                expected,
+                "{}",
+                prompt.name()
+            );
+        }
+    }
+
     #[test]
     fn unknown_prompt_without_anchors_is_unsupported() {
         assert_eq!(state_for_data(b"nothing here"), PromptState::Unknown);
@@ -1265,10 +1611,10 @@ mod tests {
             let capacity = host_span.1 - host_span.0;
             for mode in PromptMode::ALL {
                 let prompt = mode.prompt().unwrap();
-                let patched = plan(&stock, mode).unwrap();
+                let patched = plan(&stock, Prompt::OFF.with(mode)).unwrap();
                 assert_eq!(
                     state_for_data(patched.as_ref()),
-                    PromptState::Applied(mode),
+                    PromptState::Applied(Prompt::OFF.with(mode)),
                     "{path}: {mode:?}"
                 );
                 if prompt.len() + 8 <= capacity {
@@ -1303,6 +1649,46 @@ mod tests {
                         &patched[stock.len()..stock.len() + prompt.len()],
                         prompt.as_bytes(),
                         "{path}: {mode:?}"
+                    );
+                }
+            }
+            // Сложение промптов: агентский режим вместе с root-пресетом.
+            for combination in Prompt::combinations() {
+                if combination.agent == PromptMode::Off || combination.root == PromptMode::Off {
+                    continue;
+                }
+                let text = combination.text().unwrap();
+                let patched = plan(&stock, combination).unwrap();
+                assert_eq!(
+                    state_for_data(patched.as_ref()),
+                    PromptState::Applied(combination),
+                    "{path}: {}",
+                    combination.name()
+                );
+                assert_eq!(
+                    host_text(patched.as_ref()).as_deref(),
+                    Some(text.as_str()),
+                    "{path}: {} записан не целиком",
+                    combination.name()
+                );
+                if text.len() + 8 <= capacity {
+                    assert_eq!(
+                        patched.len(),
+                        stock.len(),
+                        "{path}: {} размер изменился",
+                        combination.name()
+                    );
+                } else {
+                    let growth = patched.len() - stock.len();
+                    assert!(
+                        (tail_reserve()..=tail_reserve() + TAIL_SLACK).contains(&growth),
+                        "{path}: {} хвост {growth} байт",
+                        combination.name()
+                    );
+                    assert!(
+                        tail_holds(patched.as_ref(), combination),
+                        "{path}: {} хвост не подтверждён",
+                        combination.name()
                     );
                 }
             }

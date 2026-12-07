@@ -258,13 +258,14 @@ mod tests {
     /// Инвентаризация не должна принимать их за применённые патчи.
     #[test]
     fn a_prompt_mode_is_not_mistaken_for_applied_clawgod_items() {
-        use crate::core::promptmode::{self, PromptMode, PromptState};
+        use crate::core::promptmode::{self, Prompt, PromptMode, PromptState};
 
         let elf = build_elf(b"code", &promptmode::fixture_text());
-        let patched = promptmode::plan(&elf, PromptMode::Clawgod).expect("режим clawgod применён");
+        let patched = promptmode::plan(&elf, Prompt::OFF.with(PromptMode::Clawgod))
+            .expect("режим clawgod применён");
         assert_eq!(
             promptmode::state_for_data(patched.as_ref()),
-            PromptState::Applied(PromptMode::Clawgod)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Clawgod))
         );
         assert!(
             patched_names(patched.as_ref()).is_empty(),

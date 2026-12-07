@@ -3,7 +3,7 @@ use crate::core::{
     detector::{FoundTarget, TargetKind},
     harness::{self, HarnessState},
     opcodes::*,
-    promptmode::{self, PromptMode, PromptState},
+    promptmode::{self, Prompt, PromptState},
 };
 use crate::system::journal;
 use object::{Architecture, Object, ObjectSection, SectionKind};
@@ -244,11 +244,11 @@ fn cli_x64_gate2_branches_share_target(bytes: &[u8]) -> bool {
 fn preserve_directives(
     plan: &mut Plan<'_>,
     pi_was_on: bool,
-    prompt_was_on: Option<PromptMode>,
+    prompt_was_on: Option<Prompt>,
     clawgod_was_on: &BTreeSet<&'static str>,
 ) {
-    if let Some(mode) = prompt_was_on {
-        if let Ok(data) = promptmode::plan(&plan.data, mode) {
+    if let Some(prompt) = prompt_was_on {
+        if let Ok(data) = promptmode::plan(&plan.data, prompt) {
             plan.changes += promptmode::REPLACED_TEMPLATES;
             plan.data = Cow::Owned(data.into_owned());
         }
@@ -1334,7 +1334,7 @@ fn patch_target_locked(target: &FoundTarget) -> Result<PatchOutcome, String> {
             harness::state_for_data(&before),
             HarnessState::On | HarnessState::PartlyOn
         );
-        let prompt_was_on = promptmode::state_for_data(&before).mode();
+        let prompt_was_on = promptmode::state_for_data(&before).prompt();
         let clawgod_was_on = clawgod::patched_names(&before);
         ensure_file_closed(&target.path)?;
         #[cfg(target_os = "macos")]
@@ -3039,12 +3039,12 @@ mod tests {
         preserve_directives(
             &mut plan,
             false,
-            Some(PromptMode::Clawgod),
+            Some(Prompt::OFF.with(PromptMode::Clawgod)),
             &BTreeSet::new(),
         );
         assert_eq!(
             promptmode::state_for_data(&plan.data),
-            PromptState::Applied(PromptMode::Clawgod)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Clawgod))
         );
         assert_eq!(plan.data.len(), stock.len(), "размер файла изменён");
         assert_eq!(plan.changes, 1 + promptmode::REPLACED_TEMPLATES);

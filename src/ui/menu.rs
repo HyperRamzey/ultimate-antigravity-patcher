@@ -6,7 +6,7 @@ use crate::core::detector::{
 use crate::core::harness::{self, HarnessState};
 use crate::core::patcher::{PatchOutcome, patch_target, restore_target};
 use crate::core::patchset;
-use crate::core::promptmode::{self, PromptMode, PromptState};
+use crate::core::promptmode::{self, PromptState};
 use crate::core::v8_cache::clear_ide_v8_caches;
 use crate::diagnostics::attempt::{AttemptOutcome, AttemptRecorder, Operation};
 use crate::net::{NetworkSetup, SetupProgress, SetupStage, apply_dns_rules, remove_dns_rules};
@@ -1013,7 +1013,7 @@ fn targets_in_prompt_mode(targets: &[FoundTarget]) -> Vec<&FoundTarget> {
         .iter()
         .filter(|target| {
             std::fs::read(&target.path)
-                .is_ok_and(|data| promptmode::state_for_data(&data).mode().is_some())
+                .is_ok_and(|data| promptmode::state_for_data(&data).prompt().is_some())
         })
         .collect()
 }
@@ -1169,8 +1169,10 @@ pub fn handle_patch_selection() -> bool {
         println!("  ПАТЧИ ПРОМПТА\n");
         println!("  Отмеченное = состояние файлов после применения.");
         println!("  Снятый пункт возвращается к исходным байтам из backup.");
-        println!("  Промпт pi и промпт clawgod заменяют пять поведенческих шаблонов");
-        println!("  и несовместимы с точечными пунктами.\n");
+        println!("  Агентский промпт (pi или clawgod) и root-пресет (Argon, Carbon,");
+        println!("  Neon, Hydrogen) складываются: root-пресет идёт следом за агентом,");
+        println!("  повторы строк убираются. Полная замена промпта снимает точечные");
+        println!("  пункты: их участки стираются.\n");
         for (index, item) in items.iter().enumerate() {
             let state = item.state();
             let blocked = blocked_by_prompt(&selection, &item.id);
@@ -1182,7 +1184,7 @@ pub fn handle_patch_selection() -> bool {
             let note = if blocked {
                 format!(
                     "\x1b[90mнедоступно вместе с промптом {}\x1b[0m",
-                    selection.prompt.name()
+                    selection.prompt.title()
                 )
             } else if state == patchset::ItemState::Absent {
                 "\x1b[90mнет в этой версии\x1b[0m".to_string()
@@ -1208,13 +1210,17 @@ pub fn handle_patch_selection() -> bool {
             println!("      \x1b[90m{}\x1b[0m", item.effect);
         }
         println!(
-            "\n  \x1b[92m[a]\x1b[0m включить все точечные   \x1b[91m[n]\x1b[0m снять все   \x1b[96m[p]\x1b[0m просмотр изменений   \x1b[96m[s]\x1b[0m применить   \x1b[90m[0]\x1b[0m назад\n"
+            "\n  \x1b[92m[a]\x1b[0m включить все точечные   \x1b[91m[n]\x1b[0m снять все   \x1b[96m[v]\x1b[0m окно промпта   \x1b[96m[p]\x1b[0m просмотр изменений   \x1b[96m[s]\x1b[0m применить   \x1b[90m[0]\x1b[0m назад\n"
         );
         let answer = prompt("Действие: ").trim().to_lowercase();
         match answer.as_str() {
             "" | "0" => return ok,
             "a" => selection = full_selection(&items),
             "n" => selection = patchset::Selection::default(),
+            "v" => {
+                crate::ui::promptview::show(&targets, &mut selection);
+                items = patchset::inventory(&targets);
+            }
             "p" => show_change_preview(&targets, &items, &selection),
             "s" => {
                 ok = apply_selection(&targets, &mut items, &selection);
@@ -1265,14 +1271,14 @@ fn show_change_preview(
     println!(
         "  {} {}",
         paint(Tone::Accent, "Режим полного промпта:"),
-        promptmode::state_label(PromptState::from_mode(selection.prompt))
+        promptmode::state_label(PromptState::from_prompt(selection.prompt))
     );
-    if selection.prompt != PromptMode::Off {
+    if !selection.prompt.is_off() {
         println!(
             "  {}",
             paint(
                 Tone::Muted,
-                "режим заменяет пять поведенческих шаблонов; остальные режимы и точечные пункты снимаются"
+                "режим заменяет пять поведенческих шаблонов; второй режим той же семьи заменяет первый, а точечные пункты снимаются"
             )
         );
     }
@@ -1406,9 +1412,10 @@ fn change_kind(now: bool, next: bool) -> ChangeKind {
 /// Число с разделителями разрядов: 1249709 → 1 249 709.
 fn grouped(value: usize) -> String {
     let digits = value.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (at, digit) in digits.char_indices() {
+        if at > 0 && (len - at).is_multiple_of(3) {
             out.push(' ');
         }
         out.push(digit);
@@ -1420,14 +1427,14 @@ fn grouped(value: usize) -> String {
 /// режима снимает их, поэтому менять их при выбранном режиме бессмысленно.
 /// Гейт региона и второй режим остаются доступны — второй режим заменяет первый.
 fn blocked_by_prompt(selection: &patchset::Selection, id: &patchset::ItemId) -> bool {
-    selection.prompt != patchset::PromptMode::Off
+    !selection.prompt.is_off()
         && matches!(id, patchset::ItemId::Pi(_) | patchset::ItemId::Clawgod(_))
 }
 
 fn selection_contains(selection: &patchset::Selection, id: &patchset::ItemId) -> bool {
     match id {
         patchset::ItemId::Region => selection.region,
-        patchset::ItemId::Prompt(mode) => selection.prompt == *mode,
+        patchset::ItemId::Prompt(mode) => selection.prompt.has(*mode),
         patchset::ItemId::Pi(name) => selection.pi.contains(name),
         patchset::ItemId::Clawgod(name) => selection.clawgod.contains(name),
     }
@@ -1437,27 +1444,24 @@ fn toggle_selection(selection: &mut patchset::Selection, id: &patchset::ItemId) 
     match id {
         patchset::ItemId::Region => selection.region = !selection.region,
         patchset::ItemId::Prompt(mode) => {
-            selection.prompt = if selection.prompt == *mode {
-                patchset::PromptMode::Off
-            } else {
-                *mode
-            };
+            // Семьи складываются: снятие агентского режима оставляет root-пресет.
+            selection.prompt = selection.prompt.toggle(*mode);
             // Полная замена промпта и точечные директивы взаимоисключающие.
-            if selection.prompt != patchset::PromptMode::Off {
+            if !selection.prompt.is_off() {
                 selection.pi.clear();
                 selection.clawgod.clear();
             }
         }
         patchset::ItemId::Pi(name) => {
-            selection.prompt = patchset::PromptMode::Off;
             if !selection.pi.remove(name) {
                 selection.pi.insert(name);
+                selection.prompt = patchset::Prompt::OFF;
             }
         }
         patchset::ItemId::Clawgod(name) => {
-            selection.prompt = patchset::PromptMode::Off;
             if !selection.clawgod.remove(name) {
                 selection.clawgod.insert(name);
+                selection.prompt = patchset::Prompt::OFF;
             }
         }
     }
@@ -1468,11 +1472,13 @@ fn toggle_selection(selection: &mut patchset::Selection, id: &patchset::ItemId) 
 /// снимает: действующий режим сохраняется, а точечные пункты не отмечаются.
 fn full_selection(items: &[patchset::Item]) -> patchset::Selection {
     let mut selection = patchset::Selection::default();
-    if let Some(mode) = items.iter().find_map(|item| match item.id {
+    for mode in items.iter().filter_map(|item| match item.id {
         patchset::ItemId::Prompt(mode) if item.selected() => Some(mode),
         _ => None,
     }) {
-        selection.prompt = mode;
+        selection.prompt = selection.prompt.with(mode);
+    }
+    if !selection.prompt.is_off() {
         selection.region = items.iter().any(|item| {
             item.id == patchset::ItemId::Region && item.state() != patchset::ItemState::Absent
         });
@@ -2348,7 +2354,7 @@ mod tests {
     fn a_selected_prompt_mode_locks_pointwise_items() {
         let mut selection = patchset::Selection {
             region: true,
-            prompt: patchset::PromptMode::Clawgod,
+            prompt: patchset::Prompt::OFF.with(patchset::PromptMode::Clawgod),
             ..Default::default()
         };
         assert!(blocked_by_prompt(
@@ -2365,7 +2371,7 @@ mod tests {
             &patchset::ItemId::Prompt(patchset::PromptMode::Pi)
         ));
 
-        selection.prompt = patchset::PromptMode::Off;
+        selection.prompt = patchset::Prompt::OFF;
         assert!(!blocked_by_prompt(
             &selection,
             &patchset::ItemId::Pi("tool_paranoia")
@@ -2376,25 +2382,28 @@ mod tests {
     fn prompt_mode_and_pointwise_items_are_mutually_exclusive() {
         let mut selection = patchset::Selection {
             region: true,
-            prompt: patchset::PromptMode::Off,
+            prompt: patchset::Prompt::OFF,
             pi: ["tool_paranoia"].into_iter().collect(),
             clawgod: ["access_control"].into_iter().collect(),
         };
         let pi_prompt = patchset::ItemId::Prompt(patchset::PromptMode::Pi);
         toggle_selection(&mut selection, &pi_prompt);
-        assert_eq!(selection.prompt, patchset::PromptMode::Pi);
+        assert_eq!(
+            selection.prompt,
+            patchset::Prompt::OFF.with(patchset::PromptMode::Pi)
+        );
         assert!(selection.pi.is_empty(), "точечные пункты не сняты");
         assert!(selection.clawgod.is_empty(), "пункты clawgod не сняты");
         assert!(selection.region, "гейт региона снят вместе с режимом");
 
         // Включение точечного пункта возвращает исходный промпт.
         toggle_selection(&mut selection, &patchset::ItemId::Clawgod("access_control"));
-        assert_eq!(selection.prompt, patchset::PromptMode::Off);
+        assert_eq!(selection.prompt, patchset::Prompt::OFF);
 
         // Повторное нажатие на режим выключает его без побочных эффектов.
         toggle_selection(&mut selection, &pi_prompt);
         toggle_selection(&mut selection, &pi_prompt);
-        assert_eq!(selection.prompt, patchset::PromptMode::Off);
+        assert_eq!(selection.prompt, patchset::Prompt::OFF);
     }
 
     /// «Включить все точечные» не должно молча снимать действующий режим
@@ -2410,7 +2419,10 @@ mod tests {
             item(patchset::ItemId::Pi("tool_paranoia"), 2),
         ];
         let all = full_selection(&items);
-        assert_eq!(all.prompt, patchset::PromptMode::Pi);
+        assert_eq!(
+            all.prompt,
+            patchset::Prompt::OFF.with(patchset::PromptMode::Pi)
+        );
         assert!(
             all.pi.is_empty(),
             "точечные пункты отмечены вместе с режимом"
@@ -2421,14 +2433,14 @@ mod tests {
     #[test]
     fn targets_in_prompt_mode_detects_a_mode_file() {
         use crate::core::harness::fixture::build_elf;
-        use crate::core::promptmode::{self, PromptMode};
+        use crate::core::promptmode::{self, Prompt, PromptMode};
 
         let dir = tempfile::tempdir().unwrap();
         let stock = build_elf(b"code", &promptmode::fixture_text());
         let stock_path = dir.path().join("stock");
         std::fs::write(&stock_path, &stock).unwrap();
         let patched_path = dir.path().join("patched");
-        let patched = promptmode::plan(&stock, PromptMode::Pi).unwrap();
+        let patched = promptmode::plan(&stock, Prompt::OFF.with(PromptMode::Pi)).unwrap();
         std::fs::write(&patched_path, patched.as_ref()).unwrap();
 
         let target = |path| FoundTarget {

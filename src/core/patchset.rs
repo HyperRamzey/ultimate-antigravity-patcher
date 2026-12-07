@@ -6,7 +6,7 @@
 //! патча возвращает ровно исходные байты этого участка. Перед записью
 //! проверяется, что все отличия текущего файла от эталона объясняются известными
 //! патчами: правки третьего рода не затираются.
-pub use crate::core::promptmode::PromptMode;
+pub use crate::core::promptmode::{Prompt, PromptMode};
 use crate::core::{
     clawgod,
     detector::{FoundTarget, TargetKind},
@@ -71,8 +71,10 @@ impl Item {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     pub region: bool,
-    /// Полная замена системного промпта; исключает точечные директивы.
-    pub prompt: PromptMode,
+    /// Полная замена системного промпта: агентский режим и root-пресет
+    /// складываются. Точечные директивы правят те же шаблоны, поэтому вместе с
+    /// заменой они не применяются.
+    pub prompt: Prompt,
     pub pi: BTreeSet<&'static str>,
     pub clawgod: BTreeSet<&'static str>,
 }
@@ -83,7 +85,7 @@ impl Selection {
         if self.region {
             parts.push("region".to_string());
         }
-        if self.prompt != PromptMode::Off {
+        if !self.prompt.is_off() {
             parts.push(format!("prompt:{}", self.prompt.name()));
         } else {
             parts.extend(self.pi.iter().map(|name| (*name).to_string()));
@@ -105,7 +107,7 @@ pub fn current_selection(targets: &[FoundTarget]) -> Selection {
             ItemId::Prompt(mode) => {
                 // Режим считается включённым только когда он включён везде.
                 if item.state() == ItemState::On {
-                    selection.prompt = mode;
+                    selection.prompt = selection.prompt.with(mode);
                 }
             }
             _ if !item.selected() => {}
@@ -118,8 +120,8 @@ pub fn current_selection(targets: &[FoundTarget]) -> Selection {
             }
         }
     }
-    if selection.prompt != PromptMode::Off {
-        // Точечные директивы не применяются вместе с полной заменой промпта.
+    if !selection.prompt.is_off() {
+        // Точечные директивы правят шаблоны, которые замена промпта стирает.
         selection.pi.clear();
         selection.clawgod.clear();
     }
@@ -219,7 +221,7 @@ pub fn inventory(targets: &[FoundTarget]) -> Vec<Item> {
                     }
                     PromptState::Applied(active) => {
                         item.available += 1;
-                        if active == mode {
+                        if active.has(mode) {
                             item.on += 1;
                         } else {
                             item.off += 1;
@@ -284,14 +286,18 @@ pub(crate) fn rebuild(
     allowed.extend(promptmode::span_positions(&stock));
     // 3.3.1 писал промпт на байт дальше ресурса artifacts: без этого диапазона
     // выбор не пересобирался бы и требовал полного отката.
-    if let Some(mode) = promptmode::state_for_data(current).mode() {
+    if let Some(prompt) = promptmode::state_for_data(current).prompt() {
         // 3.3.1 оставлял промпт на байт за ресурсом, 3.5.0 переносит длинный
         // текст в хвост файла: и то и другое — свои правки, их диапазоны входят
         // в разрешённые, иначе выбор нельзя было бы ни изменить, ни снять.
         allowed.extend(promptmode::legacy_tail(&stock));
         allowed.extend(promptmode::editable_fields(current));
-        if let Ok(planned) = promptmode::plan(&stock, mode) {
-            allowed.extend(diff_ranges(&stock, planned.as_ref()));
+        // Диапазоны и текущего, и выбранного набора: переключение режима
+        // переписывает те же участки, включая хвост файла.
+        for prompt in [prompt, selection.prompt] {
+            if let Ok(planned) = promptmode::plan(&stock, prompt) {
+                allowed.extend(diff_ranges(&stock, planned.as_ref()));
+            }
         }
     }
     if let Ok(plan) = patcher::plan_region(&stock, target.kind) {
@@ -313,7 +319,7 @@ pub(crate) fn rebuild(
         data = patcher::plan_region(&data, target.kind)?.data.into_owned();
     }
     if harness::is_supported_target(target.kind) {
-        if selection.prompt != PromptMode::Off {
+        if !selection.prompt.is_off() {
             data = promptmode::plan(&data, selection.prompt)?.into_owned();
         } else {
             if !selection.pi.is_empty() {
@@ -333,7 +339,7 @@ pub(crate) fn rebuild(
     match data.len().checked_sub(stock_len) {
         Some(0) => {}
         Some(growth)
-            if selection.prompt != PromptMode::Off
+            if !selection.prompt.is_off()
                 && growth <= promptmode::tail_reserve() + promptmode::TAIL_SLACK
                 && promptmode::tail_holds(&data, selection.prompt) => {}
         _ => return Err("изменён размер файла; запись отменена".into()),
@@ -344,6 +350,36 @@ pub(crate) fn rebuild(
         changes,
         profile: selection.profile(),
     })
+}
+
+/// Просмотр промпта для выбранного набора: исходный текст берётся из файла
+/// или из журнала, планируемый — из того же сложения текстов, что пишет
+/// `promptmode::plan`. Ничего не меняет.
+pub fn prompt_preview(
+    target: &FoundTarget,
+    selection: &Selection,
+) -> Result<crate::core::preview::Preview, String> {
+    let current = fs::read(&target.path).map_err(|error| error.to_string())?;
+    let (stock, from_journal) = stock_bytes(&target.path, &current)?;
+    // Планируется тот же файл, что запишет `[s]`, и сравнивается весь
+    // поведенческий промпт: и замена промпта, и точечные директивы видны одним
+    // и тем же просмотром.
+    let rebuilt = rebuild(target, &current, selection)?.data;
+    let original = promptmode::prompt_text(&stock)
+        .ok_or_else(|| "в файле нет шаблонов поведенческого промпта".to_string())?;
+    let planned = promptmode::prompt_text(&rebuilt)
+        .ok_or_else(|| "после применения шаблоны промпта не читаются".to_string())?;
+    let origin = if from_journal {
+        "исходный промпт из журнала (backup)"
+    } else {
+        "исходный промпт в файле"
+    };
+    Ok(crate::core::preview::build(
+        origin.to_string(),
+        original,
+        planned,
+        selection.prompt,
+    ))
 }
 
 /// Исходные байты файла и признак, что они взяты из журнала. Без журнала эталоном
@@ -358,7 +394,7 @@ fn stock_bytes(path: &std::path::Path, current: &[u8]) -> Result<(Vec<u8>, bool)
         && clawgod::inventory(current)
             .iter()
             .all(|stat| stat.patched == 0)
-        && promptmode::state_for_data(current).mode().is_none();
+        && promptmode::state_for_data(current).prompt().is_none();
     if clean {
         return Ok((current.to_vec(), false));
     }
@@ -478,7 +514,7 @@ mod tests {
     fn selection_all(pi: &[&'static str]) -> Selection {
         Selection {
             region: true,
-            prompt: PromptMode::Off,
+            prompt: Prompt::OFF,
             pi: pi.iter().copied().collect(),
             clawgod: Default::default(),
         }
@@ -614,7 +650,7 @@ mod tests {
         // Включение: полный промпт заменяет поведенческие шаблоны, размер цел.
         let pi = Selection {
             region: true,
-            prompt: PromptMode::Pi,
+            prompt: Prompt::OFF.with(PromptMode::Pi),
             ..Default::default()
         };
         assert!(apply_target(&target, &pi).unwrap() > 0);
@@ -622,11 +658,11 @@ mod tests {
         assert_eq!(patched.len(), stock.len());
         assert_eq!(
             promptmode::state_for_data(&patched),
-            PromptState::Applied(PromptMode::Pi)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Pi))
         );
         assert_eq!(
             current_selection(std::slice::from_ref(&target)).prompt,
-            PromptMode::Pi
+            Prompt::OFF.with(PromptMode::Pi)
         );
 
         // Повторение того же выбора ничего не пишет.
@@ -635,7 +671,7 @@ mod tests {
         // Прямое переключение режима: эталон берётся из журнала.
         let clawgod = Selection {
             region: true,
-            prompt: PromptMode::Clawgod,
+            prompt: Prompt::OFF.with(PromptMode::Clawgod),
             ..Default::default()
         };
         assert!(apply_target(&target, &clawgod).unwrap() > 0);
@@ -643,7 +679,7 @@ mod tests {
         assert_eq!(patched.len(), stock.len());
         assert_eq!(
             promptmode::state_for_data(&patched),
-            PromptState::Applied(PromptMode::Clawgod)
+            PromptState::Applied(Prompt::OFF.with(PromptMode::Clawgod))
         );
 
         // Снятие возвращает ровно исходные байты.
@@ -664,7 +700,7 @@ mod tests {
         let target = target(dir.path(), &stock);
         let pi = Selection {
             region: true,
-            prompt: PromptMode::Pi,
+            prompt: Prompt::OFF.with(PromptMode::Pi),
             ..Default::default()
         };
         apply_target(&target, &pi).unwrap();
@@ -859,7 +895,7 @@ mod tests {
         };
         let region = Selection {
             region: true,
-            prompt: PromptMode::Off,
+            prompt: Prompt::OFF,
             pi: Default::default(),
             clawgod: Default::default(),
         };
@@ -926,7 +962,7 @@ mod tests {
         let mut selection = Selection::default();
         match id.clone() {
             ItemId::Region => selection.region = true,
-            ItemId::Prompt(mode) => selection.prompt = mode,
+            ItemId::Prompt(mode) => selection.prompt = selection.prompt.with(mode),
             ItemId::Pi(name) => {
                 selection.pi.insert(name);
             }
@@ -968,6 +1004,30 @@ mod tests {
             let found = crate::core::detector::find_targets_in_path(&source);
             assert_eq!(found.len(), 1, "{}: цель не распознана", source.display());
             let kind = found[0].kind;
+            // Эталон обязан быть исходным: пропатченный файл проверял бы не тот
+            // набор байтов, а отказ «ничего не записал» ничего не объясняет.
+            assert_eq!(
+                promptmode::state_for_data(&stock),
+                PromptState::Stock,
+                "{}: в файле уже заменён промпт",
+                source.display()
+            );
+            assert!(
+                !patcher::region_gate_is_patched(&stock, kind),
+                "{}: гейт региона уже пропатчен",
+                source.display()
+            );
+            assert_eq!(
+                harness::state_for_data(&stock),
+                crate::core::harness::HarnessState::Off,
+                "{}: директивы Pi уже включены",
+                source.display()
+            );
+            assert!(
+                clawgod::patched_names(&stock).is_empty(),
+                "{}: пункты clawgod уже включены",
+                source.display()
+            );
             let dir = tempfile::tempdir().unwrap();
             let copy = dir.path().join(source.file_name().unwrap());
             fs::write(&copy, &stock).unwrap();
@@ -1053,12 +1113,12 @@ mod tests {
                 .collect();
             if modes.len() >= 2 {
                 let first = Selection {
-                    prompt: modes[0],
+                    prompt: Prompt::OFF.with(modes[0]),
                     ..Default::default()
                 };
                 apply_target(&target, &first).unwrap();
                 let second = Selection {
-                    prompt: modes[1],
+                    prompt: Prompt::OFF.with(modes[1]),
                     ..Default::default()
                 };
                 apply_target(&target, &second).unwrap();
@@ -1088,6 +1148,81 @@ mod tests {
                     modes[1].name(),
                     digest(&stock)
                 );
+            }
+            // Сложение промптов: агентский режим и root-пресет работают вместе,
+            // текст в файле совпадает с планом байт-в-байт.
+            let available = |mode: PromptMode| items.contains(&ItemId::Prompt(mode));
+            let agents: Vec<PromptMode> = [PromptMode::Pi, PromptMode::Clawgod]
+                .into_iter()
+                .filter(|mode| available(*mode))
+                .collect();
+            let roots: Vec<PromptMode> = [
+                PromptMode::Argon,
+                PromptMode::Carbon,
+                PromptMode::Neon,
+                PromptMode::Hydrogen,
+            ]
+            .into_iter()
+            .filter(|mode| available(*mode))
+            .collect();
+            for agent in &agents {
+                for root in &roots {
+                    let prompt = Prompt {
+                        agent: *agent,
+                        root: *root,
+                    };
+                    let selection = Selection {
+                        prompt,
+                        ..Default::default()
+                    };
+                    apply_target(&target, &selection).unwrap();
+                    let patched = fs::read(&copy).unwrap();
+                    assert_eq!(
+                        state_of(&target, &ItemId::Prompt(*agent)),
+                        ItemState::On,
+                        "{}: {} не включился вместе с {}",
+                        source.display(),
+                        agent.name(),
+                        root.name()
+                    );
+                    assert_eq!(
+                        state_of(&target, &ItemId::Prompt(*root)),
+                        ItemState::On,
+                        "{}: {} не включился вместе с {}",
+                        source.display(),
+                        root.name(),
+                        agent.name()
+                    );
+                    let planned = prompt.text().unwrap();
+                    assert_eq!(
+                        promptmode::host_text(&patched).as_deref(),
+                        Some(planned.as_str()),
+                        "{}: {} записан не целиком",
+                        source.display(),
+                        prompt.name()
+                    );
+                    assert_eq!(
+                        patcher::restore_target(&target).ok(),
+                        Some(PatchOutcome::Restored),
+                        "{}: откат после {}",
+                        source.display(),
+                        prompt.name()
+                    );
+                    let restored = fs::read(&copy).unwrap();
+                    assert_eq!(
+                        digest(&restored),
+                        digest(&stock),
+                        "{}: откат после {} не вернул эталон",
+                        source.display(),
+                        prompt.name()
+                    );
+                    eprintln!(
+                        "PASS {kind:?} prompt {}: {} байт, restore {}",
+                        prompt.name(),
+                        planned.len(),
+                        digest(&restored)
+                    );
+                }
             }
         }
     }
