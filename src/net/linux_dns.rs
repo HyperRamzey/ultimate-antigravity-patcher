@@ -4,12 +4,13 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    net::{IpAddr, SocketAddr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     path::Path,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 enum Backend {
     File {
         original: Vec<u8>,
@@ -22,18 +23,45 @@ enum Backend {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Plan {
     servers: Vec<IpAddr>,
     backend: Backend,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+struct CachedPlan {
+    stamp: FileStamp,
+    plan: Arc<Plan>,
+}
+
+static PLAN_CACHE: Mutex<Option<CachedPlan>> = Mutex::new(None);
+
+fn invalidate_plan_cache() {
+    if let Ok(mut guard) = PLAN_CACHE.lock() {
+        *guard = None;
+    }
 }
 
 pub(super) fn state_path() -> std::path::PathBuf {
     super::relay::log_dir().join("linux-dns.json")
 }
 
-fn read_plan() -> Result<Option<Plan>, String> {
-    match fs::read(state_path()) {
+fn read_plan_at(path: &Path) -> Result<Option<Plan>, String> {
+    match fs::read(path) {
         Ok(bytes) => {
             let plan: Plan = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             validate_servers(&plan.servers)?;
@@ -44,16 +72,71 @@ fn read_plan() -> Result<Option<Plan>, String> {
     }
 }
 
-fn validate_servers(servers: &[IpAddr]) -> Result<(), String> {
+fn read_plan() -> Result<Option<Plan>, String> {
+    read_plan_at(&state_path())
+}
+
+fn cached_plan_from(
+    cache: &Mutex<Option<CachedPlan>>,
+    path: &Path,
+    read: impl FnOnce(&Path) -> Result<Option<Plan>, String>,
+) -> Result<Option<Arc<Plan>>, String> {
+    let Some(stamp) = file_stamp(path) else {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+        return Ok(None);
+    };
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.stamp == stamp {
+                return Ok(Some(Arc::clone(&entry.plan)));
+            }
+        }
+    }
+    // Capture the stamp before reading so a concurrent update during the read
+    // is detected on the next lookup instead of hiding behind a stale entry.
+    let before = file_stamp(path);
+    let Some(plan) = read(path)? else {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+        return Ok(None);
+    };
+    let plan = Arc::new(plan);
+    if let Some(stamp) = before {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some(CachedPlan {
+                stamp,
+                plan: Arc::clone(&plan),
+            });
+        }
+    }
+    Ok(Some(plan))
+}
+
+fn read_plan_cached() -> Result<Option<Arc<Plan>>, String> {
+    cached_plan_from(&PLAN_CACHE, &state_path(), read_plan_at)
+}
+
+fn validate_servers_for_ip(servers: &[IpAddr], listen_ip: &str) -> Result<(), String> {
     if servers.is_empty()
         || servers.len() > 16
         || servers.iter().any(|s| {
-            s.to_string() == super::relay::LISTEN_IP || s.is_unspecified() || s.is_multicast()
+            let text = s.to_string();
+            text == listen_ip
+                || text == super::relay::LISTEN_IP
+                || s.is_unspecified()
+                || s.is_multicast()
         })
     {
         return Err("Не найдены исходные DNS-серверы Linux; настройки сохранены".into());
     }
     Ok(())
+}
+
+fn validate_servers(servers: &[IpAddr]) -> Result<(), String> {
+    validate_servers_for_ip(servers, &super::relay::listen_ip())
 }
 
 fn run(args: &[String]) -> Result<String, String> {
@@ -109,12 +192,13 @@ pub fn is_target(name: &str) -> bool {
 }
 
 fn file_plan(original: &[u8]) -> Result<Plan, String> {
+    file_plan_for_ip(original, &super::relay::listen_ip())
+}
+
+fn file_plan_for_ip(original: &[u8], listen_ip: &str) -> Result<Plan, String> {
     let text = std::str::from_utf8(original).map_err(|_| "resolv.conf не является UTF-8")?;
     let mut servers = Vec::new();
-    let mut applied = format!(
-        "# ULTIMATE ANTIGRAVITY PATCHER\nnameserver {}\n",
-        super::relay::LISTEN_IP
-    );
+    let mut applied = format!("# ULTIMATE ANTIGRAVITY PATCHER\nnameserver {listen_ip}\n");
     for line in text.split_inclusive('\n') {
         let fields: Vec<_> = line
             .split('#')
@@ -135,7 +219,7 @@ fn file_plan(original: &[u8]) -> Result<Plan, String> {
             applied.push_str(line);
         }
     }
-    validate_servers(&servers)?;
+    validate_servers_for_ip(&servers, listen_ip)?;
     Ok(Plan {
         servers,
         backend: Backend::File {
@@ -145,12 +229,123 @@ fn file_plan(original: &[u8]) -> Result<Plan, String> {
     })
 }
 
+fn symlink_target_is_resolved(target: &Path) -> bool {
+    let normalized = target.to_string_lossy().replace('\\', "/");
+    normalized.starts_with("/run/systemd/resolve/")
+        || normalized.starts_with("../run/systemd/resolve/")
+        || normalized.starts_with("/var/run/systemd/resolve/")
+        || normalized.starts_with("../var/run/systemd/resolve/")
+        || normalized == "/usr/lib/systemd/resolv.conf"
+        || normalized == "../usr/lib/systemd/resolv.conf"
+        || normalized == "/lib/systemd/resolv.conf"
+        || normalized == "../lib/systemd/resolv.conf"
+}
+
+fn resolv_conf_nameservers(content: &[u8]) -> Vec<IpAddr> {
+    let Ok(text) = std::str::from_utf8(content) else {
+        return Vec::new();
+    };
+    let mut servers = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split('#').next().unwrap_or("").split_whitespace();
+        if fields.next() == Some("nameserver") {
+            if let Some(ip) = fields.next().and_then(|s| s.parse::<IpAddr>().ok()) {
+                if !servers.contains(&ip) {
+                    servers.push(ip);
+                }
+            }
+        }
+    }
+    servers
+}
+
+fn resolv_status_is_foreign(status_output: &str) -> bool {
+    status_output.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("resolv.conf mode:") && lower.contains("foreign")
+    })
+}
+
+/// Returns true only when `/etc/resolv.conf` actually routes system DNS through
+/// `systemd-resolved` (managed symlink to `/run/systemd/resolve/*` or stub
+/// `nameserver 127.0.0.53`), avoiding `resolv.conf mode: foreign` (#73).
+fn uses_systemd_resolved(
+    symlink_target: Option<&Path>,
+    canonical_target: Option<&Path>,
+    content: Option<&[u8]>,
+    global_status: Option<&str>,
+) -> bool {
+    let managed_symlink = symlink_target.is_some_and(symlink_target_is_resolved)
+        || canonical_target.is_some_and(symlink_target_is_resolved);
+    let stub = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 53));
+    let points_to_stub = content.is_some_and(|bytes| {
+        let servers = resolv_conf_nameservers(bytes);
+        !servers.is_empty() && servers.iter().all(|ip| *ip == stub)
+    });
+    if global_status.is_some_and(resolv_status_is_foreign) {
+        return points_to_stub;
+    }
+    managed_symlink || points_to_stub
+}
+
+fn resolv_conf_uses_resolved(path: &Path) -> bool {
+    let symlink_target = fs::read_link(path).ok();
+    let canonical_target = symlink_target
+        .as_ref()
+        .and_then(|_| fs::canonicalize(path).ok());
+    let content = fs::read(path).ok();
+    let global_status = run(&["status".into()]).ok();
+    uses_systemd_resolved(
+        symlink_target.as_deref(),
+        canonical_target.as_deref(),
+        content.as_deref(),
+        global_status.as_deref(),
+    )
+}
+
+fn refresh_file_plan_if_original(
+    plan: &Plan,
+    resolv_path: &Path,
+    listen_ip: &str,
+) -> Result<Option<Plan>, String> {
+    let Backend::File { original, applied } = &plan.backend else {
+        return Ok(None);
+    };
+    let current = fs::read(resolv_path).map_err(|e| e.to_string())?;
+    if &current != original {
+        return Ok(None);
+    }
+    let fresh = file_plan_for_ip(original, listen_ip)?;
+    let Backend::File {
+        applied: new_applied,
+        ..
+    } = &fresh.backend
+    else {
+        return Ok(None);
+    };
+    Ok((new_applied != applied).then_some(fresh))
+}
+
 pub fn prepare(if_index: u32) -> Result<(), String> {
     let Some(plan) = read_plan()? else {
         return prepare_fresh(if_index);
     };
     match validate_current(&plan) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            if let Some(refreshed) = refresh_file_plan_if_original(
+                &plan,
+                Path::new("/etc/resolv.conf"),
+                &super::relay::listen_ip(),
+            )? {
+                crate::system::fs_utils::robust_write_file(
+                    &state_path(),
+                    &serde_json::to_vec(&refreshed).map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+                invalidate_plan_cache();
+            }
+            Ok(())
+        }
         Err(conflict) if override_active(&plan) => Err(conflict),
         // Our override is gone, so the saved baseline is stale: NetworkManager
         // or a DHCP renewal rewrote the resolver settings after the plan was
@@ -190,13 +385,18 @@ fn applied(plan: &Plan) -> Result<bool, String> {
             Ok(fs::read("/etc/resolv.conf").map_err(|e| e.to_string())? == *applied)
         }
         Backend::Resolved { interface, .. } => {
-            Ok(values("dns", interface)? == [super::relay::LISTEN_IP])
+            let dns = values("dns", interface)?;
+            Ok(dns.len() == 1 && super::relay::is_relay_listen_ip(&dns[0]))
         }
     }
 }
 
 fn prepare_fresh(if_index: u32) -> Result<(), String> {
-    let plan = if if_index > 0 && run(&["status".into(), if_index.to_string()]).is_ok() {
+    let path = Path::new("/etc/resolv.conf");
+    let plan = if if_index > 0
+        && run(&["status".into(), if_index.to_string()]).is_ok()
+        && resolv_conf_uses_resolved(path)
+    {
         let servers = values("dns", if_index)?
             .iter()
             .map(|s| {
@@ -224,7 +424,6 @@ fn prepare_fresh(if_index: u32) -> Result<(), String> {
             },
         }
     } else {
-        let path = Path::new("/etc/resolv.conf");
         if fs::symlink_metadata(path)
             .map_err(|e| e.to_string())?
             .file_type()
@@ -238,7 +437,9 @@ fn prepare_fresh(if_index: u32) -> Result<(), String> {
         &state_path(),
         &serde_json::to_vec(&plan).map_err(|e| e.to_string())?,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    invalidate_plan_cache();
+    Ok(())
 }
 
 fn interface_name(index: u32) -> Result<String, String> {
@@ -292,7 +493,8 @@ fn validate_current(plan: &Plan) -> Result<(), String> {
         } => {
             let dns = values("dns", interface)?;
             let current_domains = values("domain", interface)?;
-            if (dns != original_dns(plan) && dns != [super::relay::LISTEN_IP])
+            let is_own_dns = dns.len() == 1 && super::relay::is_relay_listen_ip(&dns[0]);
+            if (dns != original_dns(plan) && !is_own_dns)
                 || (current_domains != *domains
                     && current_domains != routed_domains(domains, *default_route))
             {
@@ -331,7 +533,7 @@ pub fn apply() -> Result<(), String> {
             domains,
             default_route,
         } => {
-            set_values("dns", interface, &[super::relay::LISTEN_IP.into()])?;
+            set_values("dns", interface, &[super::relay::listen_ip()])?;
             if let Err(error) = set_values(
                 "domain",
                 interface,
@@ -374,12 +576,14 @@ pub fn remove() -> Result<(), String> {
             set_values("dns", interface, &original_dns(&plan))?;
         }
     }
-    fs::remove_file(state_path()).map_err(|e| e.to_string())
+    fs::remove_file(state_path()).map_err(|e| e.to_string())?;
+    invalidate_plan_cache();
+    Ok(())
 }
 
 /// Preserve ordinary DNS, including private names and AAAA/SVCB queries.
 pub fn passthrough(query: &[u8]) -> Option<Vec<u8>> {
-    let plan = read_plan().ok()??;
+    let plan = read_plan_cached().ok()??;
     for server in &plan.servers {
         let address = match server {
             IpAddr::V6(ip) if ip.is_unicast_link_local() => {
@@ -540,5 +744,152 @@ mod tests {
         });
         assert_eq!(forward(&query, addr).unwrap(), expected);
         task.join().unwrap();
+    }
+
+    #[test]
+    fn resolved_detection_rejects_foreign_resolv_conf_and_accepts_stub_or_symlink() {
+        let foreign_status = "Global\n  resolv.conf mode: foreign\n";
+        let stub_status = "Global\n  resolv.conf mode: stub\n";
+
+        // Issue #73: systemd-resolved runs in foreign mode while /etc/resolv.conf
+        // points directly to a router/corporate DNS instead of 127.0.0.53.
+        assert!(!uses_systemd_resolved(
+            None,
+            None,
+            Some(b"nameserver 172.25.2.1\n"),
+            Some(foreign_status),
+        ));
+        assert!(!uses_systemd_resolved(
+            None,
+            None,
+            Some(b"nameserver 172.25.2.1\n"),
+            None,
+        ));
+        // Mixed stub + external DNS must fall back to Backend::File so external queries
+        // are not dropped or left uncaptured.
+        assert!(!uses_systemd_resolved(
+            None,
+            None,
+            Some(b"nameserver 127.0.0.53\nnameserver 172.25.2.1\n"),
+            Some(foreign_status),
+        ));
+        // Foreign symlink (e.g., NetworkManager) pointing to non-stub server.
+        assert!(!uses_systemd_resolved(
+            Some(Path::new("/run/NetworkManager/resolv.conf")),
+            Some(Path::new("/run/NetworkManager/resolv.conf")),
+            Some(b"nameserver 192.168.1.1\n"),
+            Some(foreign_status),
+        ));
+        // Managed systemd-resolved symlinks (relative and absolute, stub and uplink).
+        for target in [
+            "../run/systemd/resolve/stub-resolv.conf",
+            "/run/systemd/resolve/stub-resolv.conf",
+            "/run/systemd/resolve/resolv.conf",
+            "/var/run/systemd/resolve/stub-resolv.conf",
+            "/usr/lib/systemd/resolv.conf",
+        ] {
+            assert!(
+                uses_systemd_resolved(
+                    Some(Path::new(target)),
+                    None,
+                    Some(b"nameserver 192.168.1.1\n"),
+                    Some(stub_status),
+                ),
+                "{target}"
+            );
+        }
+        // Static /etc/resolv.conf pointing exclusively to systemd-resolved's stub 127.0.0.53.
+        assert!(uses_systemd_resolved(
+            None,
+            None,
+            Some(b"# stub\nnameserver 127.0.0.53\n"),
+            Some(foreign_status),
+        ));
+    }
+
+    #[test]
+    fn passthrough_plan_cache_reuses_parsed_plan_until_file_changes_or_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("linux-dns.json");
+        let plan_a = file_plan(b"nameserver 192.0.2.1\n").unwrap();
+        let plan_b = file_plan(b"nameserver 192.0.2.1\nnameserver 192.0.2.2\n").unwrap();
+        fs::write(&path, serde_json::to_vec(&plan_a).unwrap()).unwrap();
+
+        let cache = Mutex::new(None);
+        let reads = std::cell::Cell::new(0usize);
+        let load = || {
+            cached_plan_from(&cache, &path, |p| {
+                reads.set(reads.get() + 1);
+                read_plan_at(p)
+            })
+            .unwrap()
+        };
+
+        let first = load().unwrap();
+        let second = load().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(reads.get(), 1);
+        assert_eq!(first.servers, vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))]);
+
+        // Changing file length invalidates the cached plan and reloads from disk.
+        fs::write(&path, serde_json::to_vec(&plan_b).unwrap()).unwrap();
+        let third = load().unwrap();
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(reads.get(), 2);
+        assert_eq!(third.servers.len(), 2);
+
+        let fourth = load().unwrap();
+        assert!(Arc::ptr_eq(&third, &fourth));
+        assert_eq!(reads.get(), 2);
+
+        // Removing the state file clears the cache and returns None.
+        fs::remove_file(&path).unwrap();
+        assert!(load().is_none());
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
+    fn file_plan_refreshes_when_resolv_conf_matches_original_and_listen_ip_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let resolv = dir.path().join("resolv.conf");
+        let original = b"nameserver 192.0.2.1\n";
+        fs::write(&resolv, original).unwrap();
+
+        let old_plan = file_plan_for_ip(original, "127.0.0.55").unwrap();
+        // Same listen IP -> no rewrite needed.
+        assert!(
+            refresh_file_plan_if_original(&old_plan, &resolv, "127.0.0.55")
+                .unwrap()
+                .is_none()
+        );
+
+        // Pool switched to 127.0.0.56 while /etc/resolv.conf still equals original -> refresh plan.
+        let refreshed = refresh_file_plan_if_original(&old_plan, &resolv, "127.0.0.56")
+            .unwrap()
+            .expect("plan should refresh when listen_ip changes");
+        let Backend::File {
+            original: saved_orig,
+            applied,
+        } = refreshed.backend
+        else {
+            panic!("expected Backend::File");
+        };
+        assert_eq!(saved_orig, original);
+        assert!(
+            String::from_utf8(applied)
+                .unwrap()
+                .contains("nameserver 127.0.0.56\n")
+        );
+
+        // If /etc/resolv.conf is already in applied state (not original), do not overwrite plan.
+        let Backend::File { applied, .. } = &old_plan.backend else {
+            panic!();
+        };
+        fs::write(&resolv, applied).unwrap();
+        assert!(
+            refresh_file_plan_if_original(&old_plan, &resolv, "127.0.0.56")
+                .unwrap()
+                .is_none()
+        );
     }
 }

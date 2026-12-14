@@ -219,10 +219,10 @@ fn settings_paths_for(installs: &[PathBuf]) -> Vec<PathBuf> {
         .filter_map(|p| ide_settings_path(p))
         .collect();
     for folder in ["Antigravity", "Antigravity IDE", "Google Antigravity"] {
-        if let Some(path) = appdata_settings(folder)
-            && path.exists()
-        {
-            paths.push(path);
+        if let Some(path) = appdata_settings(folder) {
+            if path.exists() {
+                paths.push(path);
+            }
         }
     }
     paths.sort();
@@ -376,12 +376,13 @@ fn product_settings_path(install: &Path) -> Option<PathBuf> {
         Regex::new(r#""nameShort"[ \t\r\n]*:[ \t\r\n]*"([^"]+)""#).ok()
     });
     for product in product_candidates {
-        if let Ok(text) = fs::read_to_string(&product)
-            && let Some(re) = NAME_SHORT.as_ref()
-            && let Some(cap) = re.captures(&text)
-        {
-            let name = cap.get(1)?.as_str();
-            return appdata_settings(name);
+        if let Ok(text) = fs::read_to_string(&product) {
+            if let Some(re) = NAME_SHORT.as_ref() {
+                if let Some(cap) = re.captures(&text) {
+                    let name = cap.get(1)?.as_str();
+                    return appdata_settings(name);
+                }
+            }
         }
     }
     None
@@ -393,10 +394,10 @@ fn ide_settings_path(install: &Path) -> Option<PathBuf> {
     }
     let fallbacks = ["Antigravity", "Antigravity IDE", "Google Antigravity"];
     for f in fallbacks {
-        if let Some(p) = appdata_settings(f)
-            && p.exists()
-        {
-            return Some(p);
+        if let Some(p) = appdata_settings(f) {
+            if p.exists() {
+                return Some(p);
+            }
         }
     }
     appdata_settings("Antigravity")
@@ -409,16 +410,28 @@ pub fn apply_ide(install: &Path) -> Result<String, String> {
 }
 
 fn apply_daily_settings(path: &Path) -> Result<String, String> {
-    if let Ok(text) = fs::read_to_string(path)
-        && let Some(value) = endpoint_value(&text)?
-        && !value.is_null()
-        && !value
-            .as_str()
-            .is_some_and(super::endpoint_env::managed_endpoint)
-    {
-        return Ok("Пользовательский jetski.cloudCodeUrl сохранён".into());
+    let mut replaced_dead_loopback: Option<String> = None;
+    if let Ok(text) = fs::read_to_string(path) {
+        if let Some(value) = endpoint_value(&text)? {
+            if !value.is_null() {
+                match value.as_str() {
+                    Some(url) if super::endpoint_env::is_known_managed_endpoint(url) => {}
+                    Some(url) if super::endpoint_env::is_dead_loopback_endpoint(url) => {
+                        replaced_dead_loopback = Some(url.to_string());
+                    }
+                    _ => return Ok("Пользовательский jetski.cloudCodeUrl сохранён".into()),
+                }
+            }
+        }
     }
-    upsert_settings_file(path)
+    let msg = upsert_settings_file(path)?;
+    if let Some(dead) = replaced_dead_loopback {
+        Ok(format!(
+            "недоступный локальный endpoint {dead} заменён ({msg})"
+        ))
+    } else {
+        Ok(msg)
+    }
 }
 
 fn upsert_settings_file(path: &Path) -> Result<String, String> {
@@ -810,6 +823,7 @@ fn upsert_key(text: &str, key: &str, value: &str) -> Result<String, String> {
         allow_comments: true,
         allow_trailing_commas: true,
         allow_loose_object_property_names: false,
+        ..Default::default()
     };
     let root = CstRootNode::parse(if text.trim().is_empty() { "{}" } else { text }, &options)
         .map_err(|e| format!("settings.json не изменён: {e}"))?;
@@ -1307,5 +1321,33 @@ mod tests {
     fn malformed_settings_are_not_replaced_with_empty_object() {
         assert!(upsert_key("{broken", IDE_SETTING, DAILY_ENDPOINT).is_err());
         assert!(upsert_key("[]", IDE_SETTING, DAILY_ENDPOINT).is_err());
+    }
+
+    #[test]
+    fn dead_loopback_endpoint_is_not_silently_preserved_while_live_loopback_is_kept() {
+        use std::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+
+        // Live loopback proxy is preserved as a real user endpoint.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let live_settings = format!(
+            "{{ \"jetski.cloudCodeUrl\": \"http://127.0.0.1:{port}\", \"editor.fontSize\": 14 }}"
+        );
+        fs::write(&path, &live_settings).unwrap();
+        let msg = apply_daily_settings(&path).unwrap();
+        assert!(msg.contains("сохранён"), "{msg}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), live_settings);
+        assert!(!crate::system::journal::has_record(&path));
+
+        // Once the local proxy is gone, the dead loopback URL (#91) is replaced
+        // cleanly with journal backup intact.
+        drop(listener);
+        let msg = apply_daily_settings(&path).unwrap();
+        assert!(msg.contains("недоступный локальный endpoint"), "{msg}");
+        assert!(fs::read_to_string(&path).unwrap().contains(DAILY_ENDPOINT));
+        assert!(crate::system::journal::has_record(&path));
     }
 }

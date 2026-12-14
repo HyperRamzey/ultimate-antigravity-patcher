@@ -19,6 +19,10 @@ use std::{
 };
 
 const MAX_TEXT: u64 = 1024 * 1024;
+/// Upper bound on target binary inspection and hashing (512 MiB) so large
+/// Antigravity CLI binaries (e.g. 1.5.28 at 269–327 MB) are inspected rather
+/// than reported as `not_inspected`.
+const MAX_TARGET_INSPECT_BYTES: u64 = 512 * 1024 * 1024;
 
 fn unavailable(reason: &str) -> Value {
     json!({"status": reason})
@@ -213,12 +217,20 @@ fn version_text(value: &str) -> Option<String> {
 }
 
 fn installations() -> Value {
-    installations_for(detector::find_installations_with_sources())
+    installations_for_with(detector::find_installations_with_sources(), true)
 }
 
+#[cfg(test)]
 fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value {
-    const MAX_TARGET_INSPECT_BYTES: u64 = 256 * 1024 * 1024;
+    installations_for_with(roots, false)
+}
+
+fn installations_for_with(
+    roots: Vec<(PathBuf, detector::DiscoverySource)>,
+    include_path_clis: bool,
+) -> Value {
     let mut seen = BTreeSet::new();
+    let mut all_targets = Vec::new();
     let mut result = Vec::new();
     for (root, source) in roots.into_iter().take(64) {
         let mut versions = BTreeSet::new();
@@ -254,6 +266,7 @@ fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value 
             if !seen.insert(dedup_key) {
                 continue;
             }
+            all_targets.push(target.clone());
             let size = fs::metadata(&target.path).ok().map(|m| m.len());
             let inspected = size.is_some_and(|n| n <= MAX_TARGET_INSPECT_BYTES);
             if inspected
@@ -303,6 +316,14 @@ fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value 
             entry.insert("patch_state".into(), json!(state));
             entry.insert("pi_mode".into(), json!(pi_mode));
             entry.insert("prompt_mode".into(), json!(prompt_mode));
+            if let Some(info) = &inspection {
+                if let Some(has_reset) = info.has_reset_tier_anchor {
+                    entry.insert("has_reset_tier_anchor".into(), json!(has_reset));
+                }
+                if let Some(has_internal) = info.has_google_internal_anchor {
+                    entry.insert("has_google_internal_anchor".into(), json!(has_internal));
+                }
+            }
             if needs_identity {
                 if let Some(name) = attempt::safe_file_name(&target.path) {
                     entry.insert("file_name".into(), json!(name));
@@ -348,7 +369,18 @@ fn installations_for(roots: Vec<(PathBuf, detector::DiscoverySource)>) -> Value 
             }));
         }
     }
-    json!({"status": "ok", "installations": result, "paths": "omitted", "discovery": "standard locations and PATH"})
+    let duplicate_cli_count = if include_path_clis {
+        patcher::duplicate_cli_count(&all_targets)
+    } else {
+        detector::duplicate_cli_targets(&all_targets).len()
+    };
+    json!({
+        "status": "ok",
+        "installations": result,
+        "duplicate_cli_count": duplicate_cli_count,
+        "paths": "omitted",
+        "discovery": "standard locations and PATH"
+    })
 }
 
 fn binary_architecture(path: &Path) -> Option<&'static str> {
@@ -428,6 +460,7 @@ fn service_summary() -> Value {
         "query_status": if registered.is_ok() && running.is_ok() { "ok" } else { "partial" },
         "registered": registered.ok(),
         "process_detected": running.ok(),
+        "relay_listen_ip": net::relay::listen_ip(),
         "installed_binary_sha256": installed,
         "current_binary_sha256": current,
         "installed_matches_current": same,
@@ -509,10 +542,11 @@ fn relay_probe(port: u16) -> Value {
     } else {
         "cloudcode-pa.googleapis.com"
     };
+    let listen_ip = net::relay::listen_ipv4();
     let query = net::client::build_query(name, 0xD154);
     let reply = net::client::query_raw_to(
         &query,
-        std::net::SocketAddrV4::new(net::relay::LISTEN_IP.parse().unwrap(), port),
+        std::net::SocketAddrV4::new(listen_ip, port),
         0,
         Duration::from_millis(if port == net::relay::HEALTH_PORT {
             800
@@ -523,6 +557,7 @@ fn relay_probe(port: u16) -> Value {
     match reply {
         Ok(bytes) => {
             json!({"status": if net::client::is_successful_response(&bytes) { "responding" } else { "dns_error" },
+            "listen_ip": listen_ip.to_string(),
             "rcode": bytes.get(3).map(|b| b & 15), "name": name, "answers": net::client::answer_addrs(&bytes)})
         }
         Err(_) => unavailable("no_response"),
@@ -566,7 +601,13 @@ pub fn collect() -> Value {
         ("service".into(), Box::new(service_summary)),
         (
             "model_observation".into(),
-            Box::new(|| serde_json::to_value(crate::model_status::snapshot()).unwrap()),
+            Box::new(|| {
+                serde_json::to_value(crate::model_status::snapshot_for_diagnostics()).unwrap()
+            }),
+        ),
+        (
+            "proxy_environment".into(),
+            Box::new(platform::proxy_environment),
         ),
         (
             "dns_capabilities".into(),
@@ -597,8 +638,36 @@ pub fn collect() -> Value {
             Box::new(|| relay_probe(net::relay::LISTEN_PORT)),
         ),
         (
+            "relay_dns_health".into(),
+            Box::new(|| {
+                let listen_ip = net::relay::listen_ipv4();
+                let ok = net::relay_dns_health_on(listen_ip, Duration::from_millis(800));
+                json!({
+                    "status": if ok { "responding" } else { "no_response" },
+                    "listen_ip": listen_ip.to_string(),
+                    "port": net::relay::LISTEN_PORT,
+                    "name": net::relay::HEALTH_NAME
+                })
+            }),
+        ),
+        (
             "relay_health_port".into(),
             Box::new(|| relay_probe(net::relay::HEALTH_PORT)),
+        ),
+        (
+            "zapret".into(),
+            Box::new(|| serde_json::to_value(net::compatibility::detect_zapret()).unwrap()),
+        ),
+        (
+            "config_dir_permissions".into(),
+            Box::new(config_dir_permissions_summary),
+        ),
+        ("manual_paths".into(), Box::new(manual_paths_summary)),
+        ("update_status".into(), Box::new(update_status_summary)),
+        ("egress".into(), Box::new(egress_summary)),
+        (
+            "dead_foreign_nrpt".into(),
+            Box::new(dead_foreign_nrpt_summary),
         ),
     ];
     for host in net::provider::NRPT_AGENT
@@ -626,15 +695,59 @@ pub fn collect() -> Value {
     if let Some(map) = checks.as_object_mut() {
         let mut dns_port = map.get("relay_dns_port").cloned().unwrap_or(Value::Null);
         let health_port = map.get("relay_health_port").cloned().unwrap_or(Value::Null);
+        let dns_health_ok = map
+            .get("relay_dns_health")
+            .and_then(|v| v["status"].as_str())
+            .map(|status| status == "responding");
+        let foreign_127_65_71_1 = dns_port["answers"].as_array().is_some_and(|answers| {
+            let marker = net::FOREIGN_AG_DNS_ANSWER.to_string();
+            answers.iter().any(|v| v.as_str() == Some(marker.as_str()))
+        });
         if let Some(service) = map.get_mut("service") {
             finalize_service_check(service, &mut dns_port, &health_port);
-            if service["foreign_dns_on_port_53"] == true {
-                let owners = system::process::udp_port_owners(
-                    net::relay::LISTEN_IP.parse().unwrap(),
-                    net::relay::LISTEN_PORT,
-                );
+            if let Some(ok) = dns_health_ok {
+                if let Some(obj) = service.as_object_mut() {
+                    obj.insert("dns_port_health_ok".into(), json!(ok));
+                }
+            }
+            if foreign_127_65_71_1 {
+                if let Some(obj) = service.as_object_mut() {
+                    obj.insert("foreign_127_65_71_1_detected".into(), json!(true));
+                }
+            }
+            let foreign_dns = service["foreign_dns_on_port_53"] == true;
+            let inspect_owners = foreign_dns
+                || (service["dns_port_responding"] == false
+                    && service["status"].as_str() != Some("not_installed"));
+            if inspect_owners {
+                let listen_ip = net::relay::listen_ipv4();
+                let mut detailed =
+                    system::process::udp_port_owners_detailed(listen_ip, net::relay::LISTEN_PORT);
+                for extra in system::process::foreign_ag_dns_processes() {
+                    if !detailed.iter().any(|owner| owner.pid == extra.pid) {
+                        detailed.push(extra);
+                    }
+                }
+                let mut owners = Vec::new();
+                for owner in &detailed {
+                    let label = owner.safe_label();
+                    if !owners.contains(&label) {
+                        owners.push(label);
+                    }
+                }
+                let owners_meta: Vec<_> = detailed
+                    .iter()
+                    .map(system::process::UdpPortOwner::safe_json_summary)
+                    .collect();
+                let has_foreign_ag_dns = detailed.iter().any(|owner| owner.is_foreign_ag_dns);
                 if let Some(service) = service.as_object_mut() {
-                    service.insert("port_53_owners".into(), json!(owners));
+                    if foreign_dns || !owners.is_empty() {
+                        service.insert("port_53_owners".into(), json!(owners));
+                        service.insert("port_53_owners_meta".into(), json!(owners_meta));
+                    }
+                    if has_foreign_ag_dns {
+                        service.insert("foreign_ag_dns_detected".into(), json!(true));
+                    }
                 }
             }
         }
@@ -686,19 +799,241 @@ fn write_report(directory: &Path, report: &Value) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn save(directory: Option<&Path>) -> Result<PathBuf, String> {
-    let directory = if let Some(path) = directory {
-        // A supplied destination must exist; do not silently create a mistyped tree.
-        path.to_path_buf()
-    } else {
-        net::config::ensure_directory()?;
-        net::config::directory()
-    };
-    if !directory.is_dir() {
-        return Err("Каталог для отчёта не существует".into());
+pub(crate) fn dead_local_proxies() -> Vec<String> {
+    platform::dead_local_proxies()
+}
+
+pub(crate) fn daily_endpoint_configured() -> bool {
+    platform::daily_endpoint_configured()
+}
+
+pub(crate) fn last_attempt_summary() -> Value {
+    attempt::snapshot()
+}
+
+pub(crate) fn config_dir_permissions_summary() -> Value {
+    let dir = net::config::directory();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let expected_uid = system::user_context::home()
+            .ok()
+            .and_then(|home| fs::metadata(home).ok())
+            .map(|meta| meta.uid())
+            .filter(|uid| *uid != 0);
+        if expected_uid.is_some() {
+            for candidate in [dir.parent(), Some(dir.as_path())].into_iter().flatten() {
+                if let Ok(meta) = fs::metadata(candidate) {
+                    if meta.uid() == 0 {
+                        return json!({"status": "root_owned"});
+                    }
+                }
+            }
+        }
     }
-    let directory = fs::canonicalize(directory).map_err(|e| e.to_string())?;
-    write_report(&directory, &collect())
+    if dir.exists() {
+        if let Err(err) = fs::read_dir(&dir) {
+            if err.kind() == std::io::ErrorKind::PermissionDenied {
+                return json!({"status": "unwritable"});
+            }
+        }
+    }
+    json!({"status": "ok"})
+}
+
+fn manual_paths_summary_from(settings_path: &Path) -> Value {
+    let bytes = match read_limited(settings_path, MAX_TEXT) {
+        Ok(bytes) => bytes,
+        Err("not_found") => {
+            return json!({"status": "ok", "count": 0, "self_binary_saved": false});
+        }
+        Err(reason) => return unavailable(reason),
+    };
+    let Ok(paths) = serde_json::from_slice::<Vec<PathBuf>>(&bytes) else {
+        return unavailable("invalid_json");
+    };
+    let self_binary_saved = paths
+        .iter()
+        .any(|path| crate::core::install_paths::is_self_binary(path));
+    json!({
+        "status": "ok",
+        "count": paths.len(),
+        "self_binary_saved": self_binary_saved
+    })
+}
+
+pub(crate) fn manual_paths_summary() -> Value {
+    manual_paths_summary_from(&net::config::directory().join("manual-installations.json"))
+}
+
+pub(crate) fn update_status_summary() -> Value {
+    match crate::update_check::cached_update_info() {
+        Some(info) => json!({
+            "status": "ok",
+            "latest_version": info.latest_version,
+            "update_available": info.update_available
+        }),
+        None => unavailable("not_checked"),
+    }
+}
+
+pub(crate) fn egress_summary_from(
+    egress: Option<&net::egress::Egress>,
+    fake_ip_active: bool,
+) -> Value {
+    json!({
+        "status": if egress.is_some() { "ok" } else { "unavailable" },
+        "vpn_active": egress.is_some_and(|e| e.vpn_active),
+        "fake_ip_active": fake_ip_active || egress.is_some_and(|e| e.fake_ip_active),
+    })
+}
+
+fn egress_summary() -> Value {
+    let egress = net::egress::detect();
+    let fake_ip_active = egress.as_ref().is_some_and(|e| e.fake_ip_active);
+    egress_summary_from(egress.as_ref(), fake_ip_active)
+}
+
+fn allowlisted_nrpt_namespace(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed == "." {
+        return Some(".".into());
+    }
+    let name = trimmed.trim_start_matches('.').to_ascii_lowercase();
+    if net::provider::nrpt_domains().iter().any(|h| {
+        let host = h.trim_start_matches('.');
+        host == name || host.ends_with(&format!(".{name}"))
+    }) {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Strictly privacy-safe summary of dead foreign NRPT rules overlapping our AI domains.
+/// Never exports raw rule display names, GUIDs, or non-Google namespaces.
+pub(crate) fn dead_foreign_nrpt_summary_from(
+    dead: &[net::nrpt::ForeignRuleHealth],
+    backup_present: bool,
+) -> Value {
+    let rules: Vec<Value> = dead
+        .iter()
+        .filter(|health| health.is_dead)
+        .take(16)
+        .map(|health| {
+            let dead_servers: Vec<IpAddr> = health
+                .dead_servers
+                .iter()
+                .filter_map(|s| s.parse::<IpAddr>().ok())
+                .collect();
+            let namespaces: Vec<String> = health
+                .overlapping_namespaces
+                .iter()
+                .filter_map(|ns| allowlisted_nrpt_namespace(ns))
+                .take(16)
+                .collect();
+            json!({
+                "dead_servers": dead_servers,
+                "overlapping_namespaces": namespaces,
+                "is_dead": health.is_dead,
+            })
+        })
+        .collect();
+    json!({
+        "status": "ok",
+        "count": rules.len(),
+        "backup_present": backup_present,
+        "rules": rules,
+    })
+}
+
+fn dead_foreign_nrpt_summary() -> Value {
+    match net::nrpt::detect_dead_foreign_nrpt() {
+        Ok(dead) => dead_foreign_nrpt_summary_from(&dead, net::nrpt::has_foreign_nrpt_backup()),
+        Err(_) => unavailable("query_failed"),
+    }
+}
+
+fn is_system_working_dir(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let lower = system::env::display_path(path).to_ascii_lowercase();
+        let win_dir = std::env::var("SystemRoot")
+            .unwrap_or_else(|_| r"C:\Windows".into())
+            .to_ascii_lowercase();
+        lower == win_dir || lower.starts_with(&format!("{win_dir}\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        path == Path::new("/")
+            || path.starts_with("/usr")
+            || path.starts_with("/etc")
+            || path.starts_with("/var")
+    }
+}
+
+fn user_desktop_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let home = system::env::expand_env_vars("%USERPROFILE%");
+    #[cfg(not(windows))]
+    let home = system::env::expand_env_vars("~");
+    if !home.is_absolute() {
+        return None;
+    }
+    let home_text = home.to_string_lossy();
+    if home_text == "~" || home_text.starts_with("~/") || home_text.contains("%USERPROFILE%") {
+        return None;
+    }
+    let desktop = home.join("Desktop");
+    desktop.is_dir().then_some(desktop)
+}
+
+fn save_to_default_directories(candidates: &[PathBuf], report: &Value) -> Result<PathBuf, String> {
+    let mut last_error = None;
+    for candidate in candidates {
+        if !candidate.is_dir() {
+            continue;
+        }
+        let dir = match fs::canonicalize(candidate) {
+            Ok(dir) => dir,
+            Err(err) => {
+                last_error = Some(err.to_string());
+                continue;
+            }
+        };
+        match write_report(&dir, report) {
+            Ok(path) => return Ok(path),
+            Err(err) => last_error = Some(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "Не найден доступный каталог для сохранения отчёта".into()))
+}
+
+pub fn save_with_report(directory: Option<&Path>, report: &Value) -> Result<PathBuf, String> {
+    if let Some(path) = directory {
+        // A supplied destination must exist; do not silently create a mistyped tree.
+        if !path.is_dir() {
+            return Err("Каталог для отчёта не существует".into());
+        }
+        let directory = fs::canonicalize(path).map_err(|e| e.to_string())?;
+        return write_report(&directory, report);
+    }
+    let mut candidates = Vec::new();
+    if let Some(desktop) = user_desktop_directory() {
+        candidates.push(desktop);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.is_dir() && !is_system_working_dir(&cwd) && !candidates.contains(&cwd) {
+            candidates.push(cwd);
+        }
+    }
+    if net::config::ensure_directory().is_ok() {
+        let cfg_dir = net::config::directory();
+        if !candidates.contains(&cfg_dir) {
+            candidates.push(cfg_dir);
+        }
+    }
+    save_to_default_directories(&candidates, report)
 }
 
 #[cfg(test)]
@@ -957,5 +1292,184 @@ mod tests {
         assert_eq!(target["reason"], "profile_mismatch");
         assert_eq!(target["match_counts"]["matches"], 0);
         assert_eq!(target["sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn installations_report_emits_js_anchors_and_duplicate_cli_count_without_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let ide_root = dir.path().join("SECRET_IDE_ROOT");
+        let ext_dir = ide_root.join("dist");
+        fs::create_dir_all(&ext_dir).unwrap();
+        fs::write(
+            ext_dir.join("extension.js"),
+            b"console.log('unrelated extension');",
+        )
+        .unwrap();
+        let out_dir = ide_root.join("resources/app/out");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(
+            out_dir.join("main.js"),
+            b"function f(u){u.resetIsTierGCPTos(u.isGoogleInternal)}",
+        )
+        .unwrap();
+
+        let go_pe = |tag: u8| {
+            let mut data = vec![0u8; 1024];
+            data[..2].copy_from_slice(b"MZ");
+            data[60..64].copy_from_slice(&128u32.to_le_bytes());
+            data[128..132].copy_from_slice(b"PE\0\0");
+            for (offset, value) in [(132, 0x8664u16), (134, 1), (148, 240), (152, 0x20b)] {
+                data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+            }
+            data[392..400].copy_from_slice(b".data\0\0\0");
+            for (offset, value) in [(400, 512u32), (404, 0x1000), (408, 512), (412, 512)] {
+                data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            data[512..526].copy_from_slice(b"\xff Go buildinf:");
+            data[526] = 8;
+            data[527] = 2;
+            data[528] = tag;
+            data
+        };
+        let cli_a = dir.path().join("SECRET_CLI_A");
+        let cli_b = dir.path().join("SECRET_CLI_B");
+        fs::create_dir_all(&cli_a).unwrap();
+        fs::create_dir_all(&cli_b).unwrap();
+        fs::write(cli_a.join("agy.exe"), go_pe(1)).unwrap();
+        fs::write(cli_b.join("agy.exe"), go_pe(2)).unwrap();
+
+        let report = installations_for(vec![
+            (ide_root, detector::DiscoverySource::Standard),
+            (cli_a, detector::DiscoverySource::Standard),
+            (cli_b, detector::DiscoverySource::Path),
+        ]);
+        let serialized = report.to_string();
+        assert!(!serialized.contains("SECRET"), "leaked path: {serialized}");
+        assert_eq!(report["duplicate_cli_count"], 2);
+
+        let ide_targets = report["installations"][0]["targets"].as_array().unwrap();
+        let ext = ide_targets
+            .iter()
+            .find(|t| t["file_name"] == "extension.js")
+            .unwrap();
+        assert_eq!(ext["has_reset_tier_anchor"], false);
+        assert_eq!(ext["has_google_internal_anchor"], false);
+        let main = ide_targets
+            .iter()
+            .find(|t| t["component"] == "IdeMainJs" && t["file_name"] != "extension.js")
+            .unwrap();
+        assert_eq!(main["has_reset_tier_anchor"], true);
+        assert_eq!(main["has_google_internal_anchor"], true);
+    }
+
+    #[test]
+    fn port_53_meta_dead_proxy_and_zapret_summaries_preserve_privacy() {
+        let owner = system::process::UdpPortOwner {
+            pid: 4242,
+            name: "ag_dns.exe".into(),
+            bind_addr: Ipv4Addr::new(127, 0, 0, 53),
+            executable_path: Some(PathBuf::from(r"C:\Users\SECRET_USER\Desktop\ag_dns.exe")),
+            is_our_service: false,
+            is_foreign_ag_dns: true,
+            windows_services: vec!["SharedAccess".into()],
+            path_category: "user_profile",
+        };
+        let proxy = net::compatibility::DeadLocalProxy {
+            source: net::compatibility::ProxySettingSource::IdeSettingsJson,
+            key: "jetski.cloudCodeUrl".into(),
+            target: SocketAddr::from((Ipv4Addr::LOCALHOST, 8585)),
+            raw_value: "http://SECRET_USER:SECRET_PASS@127.0.0.1:8585".into(),
+            file_path: Some(PathBuf::from(
+                r"C:\Users\SECRET_USER\AppData\Roaming\Antigravity\User\settings.json",
+            )),
+            product: Some("Antigravity".into()),
+        };
+        let zapret = net::compatibility::ZapretDetection {
+            winws_running: true,
+            windivert_service_active: true,
+            zapret_service_active: false,
+        };
+        let exported = json!({
+            "owner_label": owner.safe_label(),
+            "owner_meta": owner.safe_json_summary(),
+            "dead_proxy": proxy.safe_summary(),
+            "zapret": zapret,
+        });
+        let text = exported.to_string();
+        assert!(!text.contains("SECRET"), "leaked secret in {text}");
+        assert_eq!(exported["owner_meta"]["path_category"], "user_profile");
+        assert_eq!(exported["owner_meta"]["is_foreign_ag_dns"], true);
+        assert_eq!(exported["dead_proxy"]["loopback_port"], 8585);
+        assert_eq!(exported["dead_proxy"]["product"], "Antigravity");
+        assert_eq!(exported["zapret"]["winws_running"], true);
+    }
+
+    #[test]
+    fn manual_paths_summary_detects_self_binary_without_leaking_paths_and_default_save_falls_back()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("manual-installations.json");
+        assert_eq!(
+            manual_paths_summary_from(&settings),
+            json!({"status": "ok", "count": 0, "self_binary_saved": false})
+        );
+
+        let fake_self = dir
+            .path()
+            .join("SECRET_USER")
+            .join("antigravity-bypass-windows.exe");
+        let fake_ide = dir.path().join("SECRET_USER").join("Antigravity IDE");
+        fs::write(
+            &settings,
+            serde_json::to_vec(&vec![&fake_self, &fake_ide]).unwrap(),
+        )
+        .unwrap();
+        let summary = manual_paths_summary_from(&settings);
+        assert!(!summary.to_string().contains("SECRET_USER"));
+        assert_eq!(summary["count"], 2);
+        assert_eq!(summary["self_binary_saved"], true);
+
+        // save_to_default_directories skips missing desktop candidate and falls back cleanly.
+        let missing_desktop = dir.path().join("no-such-desktop");
+        let fallback_cwd = dir.path().join("fallback");
+        fs::create_dir_all(&fallback_cwd).unwrap();
+        let saved = save_to_default_directories(
+            &[missing_desktop, fallback_cwd.clone()],
+            &json!({"ok": true}),
+        )
+        .unwrap();
+        assert!(saved.starts_with(fs::canonicalize(&fallback_cwd).unwrap()));
+        assert!(saved.is_file());
+    }
+
+    #[test]
+    fn dead_foreign_nrpt_summary_strips_display_names_ids_and_private_namespaces() {
+        let dead = vec![net::nrpt::ForeignRuleHealth {
+            rule: net::nrpt::ForeignRule {
+                id: "SECRET_GUID_1234".into(),
+                namespaces: vec![".googleapis.com".into(), ".SECRET.corp".into()],
+                nameservers: vec!["111.88.96.50".into(), "SECRET_HOST".into()],
+                display_name: "SECRET_CORP_VPN".into(),
+            },
+            overlapping_namespaces: vec![".googleapis.com".into(), ".SECRET.corp".into()],
+            alive_servers: Vec::new(),
+            dead_servers: vec!["111.88.96.50".into(), "not-an-ip-SECRET".into()],
+            is_dead: true,
+        }];
+        let summary = dead_foreign_nrpt_summary_from(&dead, false);
+        let text = summary.to_string();
+        assert!(!text.contains("SECRET"), "leaked secret in {text}");
+        assert_eq!(summary["count"], 1);
+        assert_eq!(summary["rules"][0]["dead_servers"], json!(["111.88.96.50"]));
+        assert_eq!(
+            summary["rules"][0]["overlapping_namespaces"],
+            json!([".googleapis.com"])
+        );
+    }
+
+    #[test]
+    fn max_target_inspect_bytes_covers_large_cli_binaries() {
+        assert_eq!(MAX_TARGET_INSPECT_BYTES, 512 * 1024 * 1024);
+        assert!(327 * 1024 * 1024 <= MAX_TARGET_INSPECT_BYTES);
     }
 }

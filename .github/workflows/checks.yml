@@ -5,17 +5,51 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'fix/**']
+  workflow_call:
+    inputs:
+      full-suite:
+        description: Run every job regardless of which files changed
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+  actions: read # ci.py reads earlier runs and waits for this run's uploads
 
 concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  # CI never attaches a debugger; without debug info the crate builds ~25% faster.
+  CARGO_PROFILE_TEST_DEBUG: 0
+  PYTHONUNBUFFERED: 1
+
 jobs:
-  test:
-    name: Test - ${{ matrix.target }}
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+      - name: Decide whether Rust jobs run
+        id: filter
+        run: python3 .github/scripts/ci.py changes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_FULL_SUITE: ${{ inputs.full-suite == true }}
+
+  rust:
+    name: Rust - ${{ matrix.target }}
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -30,78 +64,240 @@ jobs:
             target: x86_64-apple-darwin
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-22.04
-            target: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: actions/setup-python@v7
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Install Linux dependencies (x86_64)
-        if: runner.os == 'Linux' && matrix.target == 'x86_64-unknown-linux-gnu'
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config lsof iproute2 openssl
-      - name: Install Linux dependencies (ARM64)
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
-          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/apt-ensure.sh libssl-dev pkg-config lsof iproute2 openssl
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+          cache-bin: false
+          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Formatting
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: runner.os == 'Linux'
         run: cargo fmt --all --check
+      - name: Build tests and CLI
+        run: python .github/scripts/ci.py build-tests --locked --target ${{ matrix.target }} --bin ultimate-antigravity-patcher --test cli
+      # Zipped on purpose: with archive: false upload-artifact names the artifact
+      # after the file and ignores `name`, so the waiting jobs never find it.
+      - name: Upload unit-test executable for CLI fixtures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-bin-${{ matrix.target }}
+          path: ${{ env.TEST_BIN }}
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload CLI for Linux namespace checks
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: ${{ env.CLI_BIN }}
+          retention-days: 1
+          if-no-files-found: error
       - name: Isolated regression tests
-        if: matrix.target != 'aarch64-unknown-linux-gnu'
-        run: cargo test --locked --bin ultimate-antigravity-patcher --target ${{ matrix.target }}
-      - name: Official CLI profiles and rollback
-        if: matrix.target != 'aarch64-unknown-linux-gnu'
-        run: python tests/verify_cli_profiles.py --target ${{ matrix.target }}
-      - name: Current App, IDE and CLI versions
-        run: python tests/verify_upstream_versions.py
+        run: ${{ runner.os == 'Linux' && 'bash tests/run_linux_ci_check.sh' || '' }} cargo test --locked --target ${{ matrix.target }} --bin ultimate-antigravity-patcher
+      - name: CLI smoke tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --target ${{ matrix.target }} --test cli
+      - name: Read-only CLI and diagnostic export
+        if: ${{ !cancelled() }}
+        run: python tests/verify_release.py "${{ env.CLI_BIN }}"
+
+  checks:
+    name: Checks - ${{ matrix.target }}
+    needs: changes
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            fixture-jobs: 3
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            fixture-jobs: 2
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            fixture-jobs: 3
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            fixture-jobs: 3
+    env:
+      RUST: ${{ needs.changes.outputs.rust }}
+      FIXTURES: .ci/cli-fixtures
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # Pure-Python checks need no Rust build; they run while the Rust job compiles.
       - name: Installer platform selection
         run: python tests/verify_installer.py
-
       - name: Launcher compatibility
+        if: ${{ !cancelled() }}
         run: python tests/verify_wrappers.py
       - name: macOS bundle format
+        if: ${{ !cancelled() }}
         run: python tests/verify_macos_bundle.py
       - name: macOS source launcher
+        if: ${{ !cancelled() }}
         run: python tests/verify_macos_source_bundle.py
       - name: macOS owner build kit
+        if: ${{ !cancelled() }}
         run: python tests/verify_macos_build_kit.py
-      - name: Build executable for read-only smoke checks
-        run: cargo build --locked --bin ultimate-antigravity-patcher --target ${{ matrix.target }} ${{ matrix.target == 'aarch64-unknown-linux-gnu' && '--features vendored-openssl' || '' }}
-      - name: Linux setup and rollback in isolated namespaces
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: sudo python3 tests/verify_linux_runtime.py target/${{ matrix.target }}/debug/ultimate-antigravity-patcher
-      - name: Read-only CLI and diagnostic export
-        if: matrix.target != 'aarch64-unknown-linux-gnu'
-        run: python tests/verify_release.py target/${{ matrix.target }}/debug/ultimate-antigravity-patcher${{ runner.os == 'Windows' && '.exe' || '' }}
-      - name: Install Python 3.9 for packaging compatibility
-        if: runner.os == 'Windows'
-        uses: actions/setup-python@v7
+      - name: CI docs filter covers only unread files
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: python tests/verify_ci_filter.py
+      - name: Python 3.9
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.9'
       - name: Python 3.9 launcher and packaging checks
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
           foreach ($check in @('verify_macos_bundle.py', 'verify_macos_source_bundle.py', 'verify_wrappers.py')) {
             python "tests/$check"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Python
+        if: ${{ !cancelled() && runner.os == 'Windows' && env.RUST == 'true' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Linux packages
+        if: ${{ !cancelled() && runner.os == 'Linux' && env.RUST == 'true' }}
+        run: bash .github/scripts/apt-ensure.sh lsof iproute2
+      # Pinned and checksum-verified, so one copy serves every OS; saved only from main.
+      - name: Fixture cache
+        if: ${{ !cancelled() && env.RUST == 'true' }}
+        id: fixtures
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FIXTURES }}
+          key: cli-fixtures-v2-${{ hashFiles('tests/verify_cli_profiles.py', 'tests/upstream-versions.json') }}
+          enableCrossOsArchive: true
+      - name: Wait for the unit-test executable
+        id: test_bin
+        if: ${{ !cancelled() && env.RUST == 'true' }}
+        run: python .github/scripts/ci.py wait-artifact test-bin-${{ matrix.target }} "Rust - ${{ matrix.target }}" .ci/bin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Official CLI profiles and rollback
+        if: ${{ !cancelled() && env.RUST == 'true' && steps.test_bin.outcome == 'success' }}
+        shell: bash
+        run: |
+          test_bin=$(ls .ci/bin/*)
+          chmod +x "$test_bin"
+          ${{ runner.os == 'Linux' && 'bash tests/run_linux_ci_check.sh' || '' }} python tests/verify_cli_profiles.py \
+            --fixture-dir "$PWD/$FIXTURES" --parallel --jobs ${{ matrix.fixture-jobs }} --test-binary "$test_bin"
+      # Linux and Windows read every fixture; macOS reads only Mach-O ones, so Linux saves.
+      - name: Save verified fixtures
+        if: >-
+          !cancelled() && env.RUST == 'true' && runner.os == 'Linux' &&
+          steps.fixtures.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FIXTURES }}
+          key: ${{ steps.fixtures.outputs.cache-primary-key }}
+          enableCrossOsArchive: true
 
-  upstream-artifacts:
-    name: Pinned App, IDE and CLI artifacts
+  linux-runtime:
+    name: Linux namespaces
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Linux packages
+        run: bash .github/scripts/apt-ensure.sh lsof iproute2 openssl systemd-resolved dbus-daemon
+      - name: Wait for the Linux CLI
+        run: python3 .github/scripts/ci.py wait-artifact cli-x86_64-unknown-linux-gnu "Rust - x86_64-unknown-linux-gnu" .ci/bin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Linux setup and rollback in isolated namespaces
+        run: |
+          chmod +x .ci/bin/ultimate-antigravity-patcher
+          resolved_bin=$(command -v systemd-resolved || true)
+          if [ -z "$resolved_bin" ]; then
+            for candidate in /usr/lib/systemd/systemd-resolved /lib/systemd/systemd-resolved; do
+              if [ -x "$candidate" ]; then
+                resolved_bin="$candidate"
+                break
+              fi
+            done
+          fi
+          dbus_bin=$(command -v dbus-daemon || true)
+          if [ -z "$dbus_bin" ] && [ -x /usr/bin/dbus-daemon ]; then
+            dbus_bin=/usr/bin/dbus-daemon
+          fi
+          if [ -z "$resolved_bin" ] || [ ! -x "$resolved_bin" ]; then
+            echo "ERROR: systemd-resolved binary not found" >&2
+            exit 1
+          fi
+          if [ -z "$dbus_bin" ] || [ ! -x "$dbus_bin" ]; then
+            echo "ERROR: dbus-daemon binary not found" >&2
+            exit 1
+          fi
+          echo "Using resolved=$resolved_bin dbus=$dbus_bin"
+          sudo python3 tests/verify_linux_runtime.py .ci/bin/ultimate-antigravity-patcher \
+            --resolved-binary "$resolved_bin" \
+            --dbus-daemon "$dbus_bin"
+
+  aarch64:
+    name: Build - aarch64-unknown-linux-gnu
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Cross toolchain
+        run: |
+          rustup target add aarch64-unknown-linux-gnu
+          bash .github/scripts/apt-ensure.sh gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: aarch64-unknown-linux-gnu
+          cache-bin: false
+          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      - name: Build executable
+        run: cargo build --locked --target aarch64-unknown-linux-gnu --bin ultimate-antigravity-patcher --features vendored-openssl
+
+  upstream-fixtures:
+    name: Pinned App, IDE and CLI artifacts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    env:
       UPSTREAM: .ci/upstream
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Upstream cache
@@ -121,3 +317,20 @@ jobs:
         with:
           path: ${{ env.UPSTREAM }}
           key: ${{ steps.upstream.outputs.cache-primary-key }}
+
+  timing:
+    name: Timing report
+    needs: [changes, rust, checks, linux-runtime, aarch64, upstream-fixtures]
+    # A release that calls this workflow reports its own jobs once, from release.yml.
+    if: ${{ !cancelled() && github.workflow == 'Regression checks' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+      - name: Job times against budgets
+        run: python3 .github/scripts/ci.py timing
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

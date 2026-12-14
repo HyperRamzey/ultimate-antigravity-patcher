@@ -28,9 +28,9 @@ struct ReferenceEntry {
 static REFERENCES: Mutex<Option<HashMap<ReferenceKey, ReferenceEntry>>> = Mutex::new(None);
 
 const LIVENESS_PORT: u16 = 443;
-const LIVENESS_BUDGET: Duration = Duration::from_millis(250);
+const LIVENESS_BUDGET: Duration = Duration::from_millis(1200);
 const LIVENESS_TTL_ALIVE: Duration = Duration::from_secs(600);
-const LIVENESS_TTL_DEAD: Duration = Duration::from_secs(60);
+const LIVENESS_TTL_DEAD: Duration = Duration::from_secs(20);
 static LIVENESS: Mutex<Option<HashMap<IpAddr, (bool, Instant)>>> = Mutex::new(None);
 static NETWORK_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -162,7 +162,6 @@ pub fn classify(candidate: &[IpAddr], reference: &[IpAddr], proxy: &[IpAddr]) ->
 
 /// TLS-ok IPv4s, fastest first. TCP-open is not enough: a proxy can accept
 /// SYN and still RST or stall the handshake.
-#[cfg(windows)]
 pub fn rank_tls_v4(addrs: &[IpAddr], sni: &str) -> Vec<(Ipv4Addr, u128)> {
     rank_tls_v4_report(addrs, sni).0
 }
@@ -259,34 +258,25 @@ pub fn rank_tls_v4_report(addrs: &[IpAddr], sni: &str) -> (Vec<(Ipv4Addr, u128)>
     if candidates.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    // Substitution relays answer a burst of new connections by rejecting most
-    // of them for a while, so one simultaneous dial per candidate can make a
-    // healthy route look dead. Probe in small waves instead.
+    let (tx, rx) = mpsc::channel();
+    for addr in candidates {
+        let sni = sni.to_string();
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send((
+                addr,
+                super::health::probe_ip(SocketAddr::new(addr, 443), &sni),
+            ));
+        });
+    }
+    drop(tx);
     let mut out = Vec::new();
     let mut errors = Vec::new();
-    for (index, wave) in candidates.chunks(2).enumerate() {
-        if index > 0 {
-            thread::sleep(Duration::from_millis(150));
-        }
-        let (tx, rx) = mpsc::channel();
-        for addr in wave {
-            let sni = sni.to_string();
-            let tx = tx.clone();
-            let addr = *addr;
-            thread::spawn(move || {
-                let _ = tx.send((
-                    addr,
-                    super::health::probe_ip(SocketAddr::new(addr, 443), &sni),
-                ));
-            });
-        }
-        drop(tx);
-        while let Ok((addr, result)) = rx.recv() {
-            match (addr, result) {
-                (IpAddr::V4(v4), Ok(ms)) => out.push((v4, ms)),
-                (_, Err(error)) => errors.push(error),
-                _ => {}
-            }
+    while let Ok((addr, result)) = rx.recv() {
+        match (addr, result) {
+            (IpAddr::V4(v4), Ok(ms)) => out.push((v4, ms)),
+            (_, Err(error)) => errors.push(error),
+            _ => {}
         }
     }
     out.sort_by_key(|(_, ms)| *ms);
@@ -295,27 +285,28 @@ pub fn rank_tls_v4_report(addrs: &[IpAddr], sni: &str) -> (Vec<(Ipv4Addr, u128)>
 
 fn is_alive(addr: IpAddr) -> bool {
     let generation = NETWORK_GENERATION.load(Ordering::Acquire);
-    if let Ok(guard) = LIVENESS.lock()
-        && let Some(map) = guard.as_ref()
-        && let Some((ok, at)) = map.get(&addr)
-    {
-        let ttl = if *ok {
-            LIVENESS_TTL_ALIVE
-        } else {
-            LIVENESS_TTL_DEAD
-        };
-        if at.elapsed() < ttl {
-            return *ok;
+    if let Ok(guard) = LIVENESS.lock() {
+        if let Some(map) = guard.as_ref() {
+            if let Some((ok, at)) = map.get(&addr) {
+                let ttl = if *ok {
+                    LIVENESS_TTL_ALIVE
+                } else {
+                    LIVENESS_TTL_DEAD
+                };
+                if at.elapsed() < ttl {
+                    return *ok;
+                }
+            }
         }
     }
 
     let sock = SocketAddr::new(addr, LIVENESS_PORT);
     let ok = TcpStream::connect_timeout(&sock, LIVENESS_BUDGET).is_ok();
-    if let Ok(mut guard) = LIVENESS.lock()
-        && generation == NETWORK_GENERATION.load(Ordering::Acquire)
-    {
-        let map = guard.get_or_insert_with(HashMap::new);
-        map.insert(addr, (ok, Instant::now()));
+    if let Ok(mut guard) = LIVENESS.lock() {
+        if generation == NETWORK_GENERATION.load(Ordering::Acquire) {
+            let map = guard.get_or_insert_with(HashMap::new);
+            map.insert(addr, (ok, Instant::now()));
+        }
     }
     ok
 }
@@ -572,23 +563,44 @@ fn race_providers(
     query: &[u8],
     interface: u32,
     early: bool,
+    respect_breaker: bool,
 ) -> (Vec<RaceResult>, Vec<IpAddr>) {
     let deadline = Instant::now() + resolver_pool::BUDGET;
     let (tx, rx) = mpsc::channel();
+    let active_indices = if respect_breaker {
+        resolver_pool::active_provider_indices(pool)
+    } else {
+        (0..pool.len()).collect()
+    };
     for (idx, provider) in pool.iter().cloned().enumerate() {
+        if !active_indices.contains(&idx) {
+            // Skipped due to open circuit breaker: mark Done immediately so
+            // lower-priority healthy providers win without PREFERENCE_GRACE stall.
+            let _ = tx.send(RaceMsg::Done(idx));
+            continue;
+        }
         let query = query.to_vec();
         let tx = tx.clone();
         reuse::run(move || {
-            if let Some((reply, server)) = provider.query(&query, interface)
-                && is_successful_response(&reply)
-            {
-                let addrs = answer_addrs(&reply);
-                let _ = tx.send(RaceMsg::Provider(RaceResult {
-                    idx,
-                    reply,
-                    addrs,
-                    server,
-                }));
+            let mut succeeded = false;
+            if let Some((reply, server)) = provider.query(&query, interface) {
+                if is_successful_response(&reply) {
+                    succeeded = true;
+                    let addrs = answer_addrs(&reply);
+                    let _ = tx.send(RaceMsg::Provider(RaceResult {
+                        idx,
+                        reply,
+                        addrs,
+                        server,
+                    }));
+                }
+            }
+            if respect_breaker {
+                if succeeded {
+                    resolver_pool::record_provider_success(&provider.name);
+                } else {
+                    resolver_pool::record_provider_failure(&provider.name);
+                }
             }
             let _ = tx.send(RaceMsg::Done(idx));
         });
@@ -688,10 +700,10 @@ fn cached_answer(entry: &Cached, age: Duration) -> Lookup {
     if let Some(reply) = super::client::aged_reply(&entry.reply, age.as_secs() as u32) {
         return Lookup::Fresh(hit(reply));
     }
-    if age < STALE_LIMIT
-        && let Some(reply) = super::client::age_ttls(&entry.reply, 0, STALE_TTL)
-    {
-        return Lookup::Stale(hit(reply));
+    if age < STALE_LIMIT {
+        if let Some(reply) = super::client::age_ttls(&entry.reply, 0, STALE_TTL) {
+            return Lookup::Stale(hit(reply));
+        }
     }
     Lookup::Miss
 }
@@ -732,9 +744,47 @@ fn with_id(mut hit: ResolveHit, query: &[u8]) -> ResolveHit {
     hit
 }
 
+const CONFIG_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(30);
+static LAST_CONFIG_ERROR: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+
+fn should_log_config_error(
+    state: &Mutex<Option<(Instant, String)>>,
+    error: &str,
+    now: Instant,
+    interval: Duration,
+) -> bool {
+    let Ok(mut guard) = state.lock() else {
+        return true;
+    };
+    if let Some((last_at, last_msg)) = guard.as_ref() {
+        if last_msg == error && now.saturating_duration_since(*last_at) < interval {
+            return false;
+        }
+    }
+    *guard = Some((now, error.to_string()));
+    true
+}
+
+fn log_pool_load_error(error: &str) {
+    if should_log_config_error(
+        &LAST_CONFIG_ERROR,
+        error,
+        Instant::now(),
+        CONFIG_ERROR_LOG_INTERVAL,
+    ) {
+        super::relay::log_fatal(&format!("resolver_pool::load_shared: {error}"));
+    }
+}
+
 pub fn resolve_best(query: &[u8], interface: u32) -> Option<ResolveHit> {
     question_name(query)?;
-    let pool = resolver_pool::load_shared().ok()?;
+    let pool = match resolver_pool::load_shared() {
+        Ok(pool) => pool,
+        Err(error) => {
+            log_pool_load_error(&error);
+            return None;
+        }
+    };
     let key = snapshot_key(&pool, query, interface);
     match cached(&key) {
         Lookup::Fresh(hit) => return Some(with_id(hit, query)),
@@ -796,10 +846,10 @@ fn shared(key: CacheKey, resolve: impl FnOnce() -> Option<ResolveHit>) -> Option
             remember(key.clone(), hit);
         }
     }
-    if let Ok(mut guard) = IN_FLIGHT.lock()
-        && let Some(flights) = guard.as_mut()
-    {
-        flights.remove(&key);
+    if let Ok(mut guard) = IN_FLIGHT.lock() {
+        if let Some(flights) = guard.as_mut() {
+            flights.remove(&key);
+        }
     }
     if let Ok(mut result) = slot.lock() {
         *result = Some(hit.clone());
@@ -809,7 +859,7 @@ fn shared(key: CacheKey, resolve: impl FnOnce() -> Option<ResolveHit>) -> Option
 }
 
 fn resolve_uncached(pool: &[ActiveProvider], query: &[u8], interface: u32) -> Option<ResolveHit> {
-    let (hits, reference) = race_providers(pool, query, interface, true);
+    let (hits, reference) = race_providers(pool, query, interface, true, true);
     let hit = &hits[pick_winner(&hits, &reference)?];
     Some(ResolveHit {
         reply: drop_dead(&hit.reply),
@@ -827,7 +877,8 @@ pub fn substituting_addrs(name: &str, interface: u32) -> Vec<String> {
     if pool.is_empty() {
         return vec![];
     }
-    let (hits, reference) = race_providers(&pool, &build_query(name, 0x5355), interface, false);
+    let (hits, reference) =
+        race_providers(&pool, &build_query(name, 0x5355), interface, false, true);
     substituting_udp_servers(&pool, &hits, &reference)
 }
 
@@ -839,11 +890,11 @@ fn substituting_udp_servers(
     let mut confirmed = Vec::new();
     let mut backups = Vec::new();
     for hit in hits {
-        if let Some(server) = hit.server
-            && classify(&hit.addrs, reference, &[]) == Verdict::Substituted
-        {
-            confirmed.push(server);
-            backups.extend_from_slice(pool[hit.idx].udp_addresses());
+        if let Some(server) = hit.server {
+            if classify(&hit.addrs, reference, &[]) == Verdict::Substituted {
+                confirmed.push(server);
+                backups.extend_from_slice(pool[hit.idx].udp_addresses());
+            }
         }
     }
     // Try every confirmed server before any sibling which has not answered.
@@ -890,7 +941,8 @@ pub fn candidate_addrs(name: &str, interface: u32) -> Result<Vec<IpAddr>, String
 /// Like `candidate_addrs`, and also reports whether any DNS provider answered.
 pub fn candidate_addrs_report(name: &str, interface: u32) -> Result<(Vec<IpAddr>, bool), String> {
     let pool = resolver_pool::load()?;
-    let (hits, reference) = race_providers(&pool, &build_query(name, 0x524b), interface, false);
+    let (hits, reference) =
+        race_providers(&pool, &build_query(name, 0x524b), interface, false, true);
     Ok((substituted_candidates(&hits, &reference), !hits.is_empty()))
 }
 
@@ -916,7 +968,13 @@ pub fn capabilities(interface: u32) -> Result<Vec<Capability>, String> {
                     scope.spawn(move || {
                         (
                             host,
-                            race_providers(pool, &build_query(host, 0x4341), interface, false),
+                            race_providers(
+                                pool,
+                                &build_query(host, 0x4341),
+                                interface,
+                                false,
+                                false,
+                            ),
                         )
                     })
                 })
@@ -960,6 +1018,7 @@ pub fn verdict_tag(v: Verdict) -> &'static str {
 }
 pub fn invalidate_network_caches() {
     super::dns_https::invalidate_connections();
+    resolver_pool::reset_circuit_breaker();
     NETWORK_GENERATION.fetch_add(1, Ordering::AcqRel);
     if let Ok(mut cache) = PACKETS.lock() {
         *cache = None;
@@ -1447,9 +1506,9 @@ mod tests {
         config.doh[0].url = "https://another.test/dns-query".into();
         assert!(key != cache_key(&resolver_pool::from_config(&config).unwrap(), &query, 0));
         config = super::super::config::Config::default();
-        config.provider_order = vec!["eu.geohide.ru".into(), "dns-ai.ru".into()];
+        config.provider_order = vec!["magicdns.ru".into(), "pereval.top".into()];
         assert!(key != cache_key(&resolver_pool::from_config(&config).unwrap(), &query, 0));
-        config.disabled_providers.push("dns-ai.ru".into());
+        config.disabled_providers.push("pereval.top".into());
         assert!(key != cache_key(&resolver_pool::from_config(&config).unwrap(), &query, 0));
     }
 
@@ -1510,5 +1569,67 @@ mod tests {
         let refer = [v4(142, 250, 1, 1)];
         let proxy = [v4(45, 155, 204, 190)];
         assert_eq!(classify(&cand, &refer, &proxy), Verdict::Sibling);
+    }
+
+    #[test]
+    fn config_load_error_logging_is_rate_limited_but_reports_new_errors() {
+        let state = Mutex::new(None);
+        let interval = Duration::from_secs(30);
+        let t0 = Instant::now();
+        assert!(should_log_config_error(&state, "bad config", t0, interval));
+        assert!(!should_log_config_error(
+            &state,
+            "bad config",
+            t0 + Duration::from_secs(5),
+            interval,
+        ));
+        assert!(should_log_config_error(
+            &state,
+            "different error",
+            t0 + Duration::from_secs(5),
+            interval,
+        ));
+        assert!(!should_log_config_error(
+            &state,
+            "different error",
+            t0 + Duration::from_secs(10),
+            interval,
+        ));
+        assert!(should_log_config_error(
+            &state,
+            "different error",
+            t0 + Duration::from_secs(36),
+            interval,
+        ));
+    }
+
+    #[test]
+    fn liveness_tuning_and_circuit_broken_leader_skip_avoid_false_bans_and_grace_stalls() {
+        assert_eq!(LIVENESS_BUDGET, Duration::from_millis(1200));
+        assert_eq!(LIVENESS_TTL_DEAD, Duration::from_secs(20));
+
+        // When provider 0 is pre-marked Done(0) by the circuit breaker, provider 1
+        // finishes immediately with ZERO PREFERENCE_GRACE delay.
+        let rule = Settle {
+            providers: 2,
+            wants_address: true,
+        };
+        let (hits, reference, elapsed, pending) = scheduled_race(
+            vec![
+                (Duration::ZERO, RaceMsg::Done(0)),
+                (
+                    Duration::from_millis(25),
+                    race_hit(1, vec![v4(45, 131, 64, 204)]),
+                ),
+                (Duration::from_millis(25), RaceMsg::Done(1)),
+            ],
+            Duration::from_secs(2),
+            &rule,
+        );
+        // Stops immediately upon receiving provider 1's answer (before even reading Done(1)),
+        // proving ZERO PREFERENCE_GRACE delay when provider 0 is circuit-broken.
+        assert_eq!(elapsed, Duration::from_millis(25));
+        assert_eq!(pending, 1);
+        assert_eq!(hits[pick_winner(&hits, &reference).unwrap()].idx, 1);
     }
 }

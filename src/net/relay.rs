@@ -4,7 +4,7 @@ use crate::net::routes::RoutePolicy;
 use std::fs;
 use std::io::Write;
 use std::net::{Ipv4Addr, UdpSocket};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 // quiet_after and its test use it on every platform.
 #[cfg(any(windows, target_os = "linux", test))]
 use std::sync::mpsc;
@@ -18,6 +18,33 @@ pub const LISTEN_IP: &str = "127.0.0.1";
 pub const LISTEN_IP: &str = "127.0.0.55";
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const LISTEN_IP: &str = "127.0.0.53";
+
+/// Full loopback pool used to avoid single-IP port 53 conflicts (#92, #98).
+pub const LOOPBACK_POOL_RANGE: &[&str] = &[
+    "127.0.0.53",
+    "127.0.0.54",
+    "127.0.0.55",
+    "127.0.0.56",
+    "127.0.0.57",
+    "127.0.0.58",
+    "127.0.0.59",
+];
+
+#[cfg(target_os = "macos")]
+pub const LISTEN_POOL: &[&str] = &["127.0.0.1"];
+#[cfg(target_os = "linux")]
+pub const LISTEN_POOL: &[&str] = &[
+    "127.0.0.55",
+    "127.0.0.56",
+    "127.0.0.57",
+    "127.0.0.58",
+    "127.0.0.59",
+    "127.0.0.54",
+    "127.0.0.53",
+];
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub const LISTEN_POOL: &[&str] = LOOPBACK_POOL_RANGE;
+
 pub const LISTEN_PORT: u16 = 53;
 pub const HEALTH_PORT: u16 = 15353;
 pub const HEALTH_NAME: &str = "antigravity-relay-health.invalid";
@@ -161,6 +188,7 @@ impl WorkerPool {
 
 static UPSTREAM_CACHE: std::sync::RwLock<Option<Vec<Ipv4Addr>>> = std::sync::RwLock::new(None);
 static IF_INDEX_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LISTEN_IP_CACHE: std::sync::RwLock<Option<Ipv4Addr>> = std::sync::RwLock::new(None);
 
 #[cfg(any(windows, test))]
 #[derive(Default)]
@@ -217,7 +245,7 @@ struct RouteNotifications {
 
 #[cfg(windows)]
 #[link(name = "iphlpapi")]
-unsafe extern "system" {
+extern "system" {
     fn NotifyRouteChange2(
         family: u16,
         callback: unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, u32),
@@ -236,7 +264,7 @@ unsafe extern "system" fn route_changed(
 ) {
     // Coalesce notifications, including the routes we recreate ourselves.
     // No network query, blocking send or lock runs on the OS callback thread.
-    let sender = unsafe { &*context.cast::<mpsc::SyncSender<()>>() };
+    let sender = &*context.cast::<mpsc::SyncSender<()>>();
     let _ = sender.try_send(());
 }
 
@@ -278,6 +306,36 @@ impl Drop for RouteNotifications {
     }
 }
 
+/// Interval between periodic runtime TLS/HTTP health checks of active pinned relays (3–5 min).
+const PIN_HEALTH_INTERVAL: Duration = Duration::from_secs(240);
+/// Maximum size of `dns_relay.log` before rotating to `dns_relay.log.old`.
+const FATAL_LOG_MAX_BYTES: u64 = 256 * 1024;
+
+/// Single host rotation produced by `rotate_active_relay()`.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayRotation {
+    pub host: String,
+    pub previous: Ipv4Addr,
+    pub current: Ipv4Addr,
+}
+
+/// Summary returned by `rotate_active_relay()`.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelayRotationReport {
+    pub rotated: Vec<RelayRotation>,
+    pub unchanged: Vec<(String, Ipv4Addr)>,
+}
+
+/// Manually rotates active pinned relays to the next healthy candidate in
+/// `proxy_rank.conf` (or fresh DNS fallback), updating `hosts` / `proxy_rank.conf`
+/// and flushing caches.
+#[allow(dead_code)]
+pub fn rotate_active_relay() -> Result<RelayRotationReport, String> {
+    super::rank::rotate_active_pins()
+}
+
 #[cfg(windows)]
 fn start_network_refresh(policy: RoutePolicy) {
     // Route discovery and recovery can invoke OS utilities. Keep every one of
@@ -292,12 +350,28 @@ fn start_network_refresh(policy: RoutePolicy) {
         }
         let mut state = NetworkRefresh::default();
         let mut previous_error = None;
+        let mut last_pin_check = Instant::now();
+        let mut pin_error: Option<String> = None;
         loop {
             let error = refresh_windows_network(&mut state).err();
             if error != previous_error {
                 match &error {
                     Some(error) => log_event(&format!("Обновление подключения отложено: {error}")),
                     None => log_event("Маршруты и DNS обновлены для текущего подключения"),
+                }
+            }
+            if error.is_none() && last_pin_check.elapsed() >= PIN_HEALTH_INTERVAL {
+                match super::rank::refresh_active_pins(|| notifications.try_recv().is_err()) {
+                    Ok(_) => {
+                        pin_error = None;
+                        last_pin_check = Instant::now();
+                    }
+                    Err(err) => {
+                        if pin_error.as_deref() != Some(err.as_str()) {
+                            log_event(&format!("Проверка резервных адресов отложена: {err}"));
+                            pin_error = Some(err);
+                        }
+                    }
                 }
             }
             let delay = if error.is_some() || state.applied.is_none() {
@@ -309,9 +383,50 @@ fn start_network_refresh(policy: RoutePolicy) {
             // Notifications react immediately to adapter/gateway changes. The
             // timeout covers offline boot, a busy foreground lock and missed
             // notifications without repeatedly spawning utilities on VPNs.
-            let _ = notifications.recv_timeout(delay);
+            let changed = notifications.recv_timeout(delay).is_ok();
+            if changed {
+                super::rank::clear_pin_quarantine();
+            }
         }
     });
+}
+
+#[cfg(not(windows))]
+fn start_network_refresh(policy: RoutePolicy) {
+    let _ = policy;
+    // Cross-platform periodic pin health monitor for macOS and Linux (#95, #96, #105):
+    // every 4 minutes checks active pinned relays and rotates failed/5xx pins to the
+    // next healthy candidate in `proxy_rank.conf`.
+    let _ = thread::Builder::new()
+        .name("ag-pin-health".into())
+        .spawn(|| {
+            let mut retry = false;
+            let mut consecutive_errors: u32 = 0;
+            let mut last_error: Option<String> = None;
+            loop {
+                let delay = if retry {
+                    pin_retry_delay(consecutive_errors)
+                } else {
+                    PIN_HEALTH_INTERVAL
+                };
+                thread::sleep(delay);
+                retry = match super::rank::refresh_active_pins(|| true) {
+                    Ok(all_healthy) => {
+                        last_error = None;
+                        consecutive_errors = 0;
+                        !all_healthy
+                    }
+                    Err(error) => {
+                        consecutive_errors = consecutive_errors.saturating_add(1);
+                        if last_error.as_deref() != Some(error.as_str()) {
+                            log_event(&format!("Проверка резервных адресов отложена: {error}"));
+                            last_error = Some(error);
+                        }
+                        true
+                    }
+                };
+            }
+        });
 }
 
 /// Waits until no route change arrives for `QUIET`, at most `LIMIT` in all;
@@ -338,7 +453,6 @@ fn quiet_after(
     }
 }
 
-#[cfg(windows)]
 fn pin_retry_delay(consecutive_errors: u32) -> Duration {
     match consecutive_errors {
         0 => Duration::from_secs(10),
@@ -349,6 +463,27 @@ fn pin_retry_delay(consecutive_errors: u32) -> Duration {
     }
 }
 
+#[cfg(any(windows, test))]
+fn next_system_refresh_delay(
+    retry: bool,
+    subscribed: bool,
+    consecutive_pin_errors: u32,
+    since_last_health: Duration,
+    poll: Duration,
+    health_interval: Duration,
+) -> Duration {
+    if retry {
+        return pin_retry_delay(consecutive_pin_errors);
+    }
+    let until_health = health_interval.saturating_sub(since_last_health);
+    if subscribed {
+        // Wake periodically for active pin health checks even without OS route changes (#95, #96, #105).
+        until_health.max(Duration::from_secs(1))
+    } else {
+        poll.min(until_health.max(Duration::from_secs(1)))
+    }
+}
+
 #[cfg(windows)]
 fn refresh_system_network(notifications: &mpsc::Receiver<()>, subscribed: bool) {
     const POLL: Duration = Duration::from_secs(30);
@@ -356,20 +491,21 @@ fn refresh_system_network(notifications: &mpsc::Receiver<()>, subscribed: bool) 
     let mut pin_error: Option<String> = None;
     let mut consecutive_pin_errors: u32 = 0;
     let mut follow_error = None;
+    let mut last_health_check = Instant::now();
     loop {
-        let delay = if retry {
-            pin_retry_delay(consecutive_pin_errors)
-        } else {
-            POLL
-        };
+        let delay = next_system_refresh_delay(
+            retry,
+            subscribed,
+            consecutive_pin_errors,
+            last_health_check.elapsed(),
+            POLL,
+            PIN_HEALTH_INTERVAL,
+        );
         let changed = match notifications.recv_timeout(delay) {
             Ok(()) => true,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Err(mpsc::RecvTimeoutError::Timeout) => false,
         };
-        if !changed && !retry && subscribed {
-            continue;
-        }
         // VPN clients commonly update several routes in succession. Wait for
         // the burst to end so the checks below run once, on the new network.
         if changed {
@@ -377,45 +513,52 @@ fn refresh_system_network(notifications: &mpsc::Receiver<()>, subscribed: bool) 
                 return;
             }
             consecutive_pin_errors = 0;
-            // Clear internal resolver caches only on an actual route change,
-            // never on repeated error retries when the network is unchanged.
+            // Clear internal resolver caches and pin quarantine only on an actual
+            // route change, never on repeated error retries when the network is unchanged.
             resolvers::invalidate_network_caches();
+            super::rank::clear_pin_quarantine();
         }
-        retry = match super::rank::refresh_system_pins(|| notifications.try_recv().is_err()) {
-            Ok(ready) => {
-                pin_error = None;
-                consecutive_pin_errors = 0;
-                !ready
-            }
-            Err(error) => {
-                consecutive_pin_errors = consecutive_pin_errors.saturating_add(1);
-                if pin_error.as_deref() != Some(error.as_str()) {
-                    log_event(&format!("Обновление резервных адресов отложено: {error}"));
-                    pin_error = Some(error);
+        let periodic_due = !changed && !retry && last_health_check.elapsed() >= PIN_HEALTH_INTERVAL;
+        if changed || retry || periodic_due {
+            retry = match super::rank::refresh_active_pins(|| notifications.try_recv().is_err()) {
+                Ok(ready) => {
+                    pin_error = None;
+                    consecutive_pin_errors = 0;
+                    last_health_check = Instant::now();
+                    !ready
                 }
-                true
-            }
-        };
+                Err(error) => {
+                    consecutive_pin_errors = consecutive_pin_errors.saturating_add(1);
+                    if pin_error.as_deref() != Some(error.as_str()) {
+                        log_event(&format!("Обновление резервных адресов отложено: {error}"));
+                        pin_error = Some(error);
+                    }
+                    true
+                }
+            };
+        }
         // A VPN that blocks local DNS appeared or went away: move the web
         // versions of Gemini and AI Studio between the bypass and the VPN.
-        let error = match super::web_rules::follow_network() {
-            Ok(super::web_rules::Follow::Settled) => None,
-            Ok(super::web_rules::Follow::Retry) => {
-                retry = true;
-                None
+        if changed || retry || !subscribed {
+            let error = match super::web_rules::follow_network() {
+                Ok(super::web_rules::Follow::Settled) => None,
+                Ok(super::web_rules::Follow::Retry) => {
+                    retry = true;
+                    None
+                }
+                Err(error) => {
+                    retry = true;
+                    Some(error)
+                }
+            };
+            if error != follow_error {
+                if let Some(error) = &error {
+                    log_event(&format!(
+                        "Переключение правил после смены VPN отложено: {error}"
+                    ));
+                }
+                follow_error = error;
             }
-            Err(error) => {
-                retry = true;
-                Some(error)
-            }
-        };
-        if error != follow_error {
-            if let Some(error) = &error {
-                log_event(&format!(
-                    "Переключение правил после смены VPN отложено: {error}"
-                ));
-            }
-            follow_error = error;
         }
     }
 }
@@ -469,7 +612,7 @@ pub fn detach_console() {
     #[cfg(target_os = "windows")]
     {
         #[link(name = "kernel32")]
-        unsafe extern "system" {
+        extern "system" {
             fn FreeConsole() -> i32;
         }
         unsafe {
@@ -479,30 +622,7 @@ pub fn detach_console() {
 }
 
 pub fn log_dir() -> PathBuf {
-    let current = crate::system::service::install_dir();
-    let legacy = crate::system::service::legacy_install_dir();
-    // Дополняем новое состояние старым один раз за процесс: log_dir вызывается
-    // и в цикле наблюдателя, и в горячем пути форвардера.
-    static MERGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    MERGED.get_or_init(|| {
-        if legacy.is_dir() {
-            let _ = crate::system::legacy::adopt_state(&legacy, &current);
-        }
-    });
-    choose_state_dir(&current, &legacy)
-}
-
-/// Новый каталог службы приоритетен; если его нет (или его нельзя создать), а
-/// старый есть — читаем старый, чтобы машина не осталась без состояния после
-/// переименования.
-pub(crate) fn choose_state_dir(current: &Path, legacy: &Path) -> PathBuf {
-    if current.is_dir() {
-        current.to_path_buf()
-    } else if legacy.is_dir() {
-        legacy.to_path_buf()
-    } else {
-        current.to_path_buf()
-    }
+    crate::system::service::install_dir()
 }
 
 pub fn upstream_conf_path() -> PathBuf {
@@ -515,6 +635,120 @@ pub fn iface_conf_path() -> PathBuf {
 
 pub(super) fn mode_conf_path() -> PathBuf {
     log_dir().join("mode.conf")
+}
+
+pub fn listen_conf_path() -> PathBuf {
+    log_dir().join("listen.conf")
+}
+
+pub fn service_source_record_path() -> PathBuf {
+    log_dir().join("service-source.sha256")
+}
+
+/// Whether `ip` is a valid loopback address managed by our local DNS relay
+/// (default `LISTEN_IP`, `127.0.0.1`, or any entry in `127.0.0.53..=127.0.0.59`).
+pub fn is_relay_listen_ip(ip: &str) -> bool {
+    let ip = ip.trim();
+    ip == LISTEN_IP || ip == "127.0.0.1" || LOOPBACK_POOL_RANGE.contains(&ip)
+}
+
+pub fn listen_pool_ipv4() -> Vec<Ipv4Addr> {
+    LISTEN_POOL
+        .iter()
+        .filter_map(|ip| ip.parse::<Ipv4Addr>().ok())
+        .collect()
+}
+
+fn parse_allowed_listen_ip(raw: &str) -> Option<Ipv4Addr> {
+    let trimmed = raw.trim();
+    let parsed: Ipv4Addr = trimmed.parse().ok()?;
+    let canonical = parsed.to_string();
+    (canonical == LISTEN_IP || LISTEN_POOL.contains(&canonical.as_str())).then_some(parsed)
+}
+
+fn read_listen_ip_from(path: &std::path::Path) -> Option<Ipv4Addr> {
+    let content = fs::read_to_string(path).ok()?;
+    parse_allowed_listen_ip(&content)
+}
+
+/// Active loopback IPv4 address for the local DNS relay, persisted in `listen.conf`.
+/// Defaults to `LISTEN_IP` when `listen.conf` is absent or invalid.
+pub fn listen_ipv4() -> Ipv4Addr {
+    if let Ok(lock) = LISTEN_IP_CACHE.read() {
+        if let Some(ip) = *lock {
+            return ip;
+        }
+    }
+    let ip = read_listen_ip_from(&listen_conf_path())
+        .unwrap_or_else(|| LISTEN_IP.parse::<Ipv4Addr>().unwrap());
+    if let Ok(mut lock) = LISTEN_IP_CACHE.write() {
+        *lock = Some(ip);
+    }
+    ip
+}
+
+/// Active loopback IP string for the local DNS relay (backwards-compatible helper).
+pub fn listen_ip() -> String {
+    listen_ipv4().to_string()
+}
+
+pub fn save_listen_ip(ip: Ipv4Addr) -> Result<(), String> {
+    let canonical = ip.to_string();
+    if parse_allowed_listen_ip(&canonical).is_none() {
+        return Err(format!("Недопустимый loopback-адрес релея: {canonical}"));
+    }
+    crate::system::fs_utils::robust_write_file(
+        &listen_conf_path(),
+        format!("{canonical}\n").as_bytes(),
+    )?;
+    if let Ok(mut lock) = LISTEN_IP_CACHE.write() {
+        *lock = Some(ip);
+    }
+    Ok(())
+}
+
+pub fn clear_listen_ip_config() -> Result<(), String> {
+    match fs::remove_file(listen_conf_path()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Не удалось сбросить listen.conf: {error}")),
+    }
+    if let Ok(mut lock) = LISTEN_IP_CACHE.write() {
+        *lock = None;
+    }
+    Ok(())
+}
+
+/// Checks whether both the primary DNS port and health port can be bound on `ip`.
+pub fn can_bind_listen_ip(ip: Ipv4Addr) -> bool {
+    let Ok(dns) = UdpSocket::bind((ip, LISTEN_PORT)) else {
+        return false;
+    };
+    let Ok(health) = UdpSocket::bind((ip, HEALTH_PORT)) else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    let tcp_ok = std::net::TcpListener::bind((ip, LISTEN_PORT)).is_ok();
+    #[cfg(not(target_os = "linux"))]
+    let tcp_ok = true;
+    drop(health);
+    drop(dns);
+    tcp_ok
+}
+
+/// Picks the active relay IP from `candidates`: keeps `preferred_own` if our own
+/// relay is already running there, otherwise returns the first candidate that can bind.
+pub fn select_listen_ip_from(
+    candidates: &[Ipv4Addr],
+    preferred_own: Option<Ipv4Addr>,
+    can_bind: impl Fn(Ipv4Addr) -> bool,
+) -> Option<Ipv4Addr> {
+    if let Some(ip) = preferred_own {
+        if candidates.contains(&ip) {
+            return Some(ip);
+        }
+    }
+    candidates.iter().copied().find(|&ip| can_bind(ip))
 }
 
 pub fn save_upstream_config(servers: &[String]) -> Result<(), String> {
@@ -535,14 +769,21 @@ fn clear_upstream_cache() {
 pub(super) fn clear_settings_cache() {
     IF_INDEX_CACHE.store(0, std::sync::atomic::Ordering::SeqCst);
     clear_upstream_cache();
+    if let Ok(mut lock) = LISTEN_IP_CACHE.write() {
+        *lock = None;
+    }
+    invalidate_pin_cache();
+    super::rank::clear_pin_quarantine();
     super::resolver_pool::forget_shared();
 }
 
 #[cfg(windows)]
 const SYSTEM_ROUTE_MARKER: &[u8] = b"windows-system-route-v1\n";
+#[cfg(target_os = "macos")]
+const SYSTEM_ROUTE_MARKER: &[u8] = b"system-route-v1\n";
 
 pub(super) fn load_route_policy() -> Result<RoutePolicy, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     match fs::read(mode_conf_path()) {
         Ok(marker) if marker == SYSTEM_ROUTE_MARKER => return Ok(RoutePolicy::System),
         Ok(_) => {}
@@ -553,7 +794,7 @@ pub(super) fn load_route_policy() -> Result<RoutePolicy, String> {
 }
 
 pub(super) fn save_route_policy(policy: RoutePolicy) -> Result<(), String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if policy == RoutePolicy::System {
         return crate::system::fs_utils::robust_write_file(&mode_conf_path(), SYSTEM_ROUTE_MARKER);
     }
@@ -577,47 +818,48 @@ pub fn load_if_index() -> u32 {
         return cached;
     }
     let p = iface_conf_path();
-    if p.exists()
-        && let Ok(c) = fs::read_to_string(&p)
-        && let Ok(idx) = c.trim().parse::<u32>()
-    {
-        IF_INDEX_CACHE.store(idx, std::sync::atomic::Ordering::SeqCst);
-        return idx;
+    if p.exists() {
+        if let Ok(c) = fs::read_to_string(&p) {
+            if let Ok(idx) = c.trim().parse::<u32>() {
+                IF_INDEX_CACHE.store(idx, std::sync::atomic::Ordering::SeqCst);
+                return idx;
+            }
+        }
     }
     0
 }
 
 pub fn load_upstream_servers() -> Vec<Ipv4Addr> {
-    if let Ok(lock) = UPSTREAM_CACHE.read()
-        && let Some(cached) = lock.as_ref()
-    {
-        return cached.clone();
+    if let Ok(lock) = UPSTREAM_CACHE.read() {
+        if let Some(cached) = lock.as_ref() {
+            return cached.clone();
+        }
     }
 
     let mut list = Vec::new();
     let p = upstream_conf_path();
-    if p.exists()
-        && let Ok(c) = fs::read_to_string(&p)
-    {
-        for line in c.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(ip) = trimmed.parse::<Ipv4Addr>()
-                && !list.contains(&ip)
-            {
-                list.push(ip);
+    if p.exists() {
+        if let Ok(c) = fs::read_to_string(&p) {
+            for line in c.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
+                    if !list.contains(&ip) {
+                        list.push(ip);
+                    }
+                }
             }
         }
     }
 
     if list.is_empty() {
         for ip in crate::net::resolvers::all_provider_v4() {
-            if let Ok(addr) = ip.parse::<Ipv4Addr>()
-                && !list.contains(&addr)
-            {
-                list.push(addr);
+            if let Ok(addr) = ip.parse::<Ipv4Addr>() {
+                if !list.contains(&addr) {
+                    list.push(addr);
+                }
             }
         }
     }
@@ -657,16 +899,34 @@ pub(crate) fn log_line(msg: &str) {
     }
 }
 
-pub fn log_fatal(msg: &str) {
-    let p = log_path();
-    let _ = fs::create_dir_all(log_dir());
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) {
+fn rotated_log_path(path: &std::path::Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".old");
+    path.with_file_name(name)
+}
+
+fn log_fatal_to(path: &std::path::Path, msg: &str, max_bytes: u64) {
+    if fs::metadata(path).is_ok_and(|m| m.len() >= max_bytes) {
+        let old = rotated_log_path(path);
+        let _ = fs::remove_file(&old);
+        if fs::rename(path, &old).is_err() {
+            // Fall back to truncating in place if rename is blocked (e.g. reader handle).
+            let _ = fs::OpenOptions::new().write(true).truncate(true).open(path);
+        }
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let _ = writeln!(f, "[{}] FATAL: {}", ts, msg);
     }
+}
+
+pub fn log_fatal(msg: &str) {
+    let p = log_path();
+    let _ = fs::create_dir_all(log_dir());
+    log_fatal_to(&p, msg, FATAL_LOG_MAX_BYTES);
 }
 
 pub fn run() -> Result<(), String> {
@@ -676,9 +936,9 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     }
     let policy = load_route_policy()?;
-    #[cfg(windows)]
     start_network_refresh(policy);
-    let addr = format!("{}:{}", LISTEN_IP, LISTEN_PORT);
+    let listen_ip = listen_ipv4();
+    let addr = format!("{}:{}", listen_ip, LISTEN_PORT);
     let socket =
         UdpSocket::bind(&addr).map_err(|e| format!("Не удалось занять {}: {}", addr, e))?;
     #[cfg(target_os = "linux")]
@@ -686,15 +946,17 @@ pub fn run() -> Result<(), String> {
     let _ = crate::net::socket::set_socket_buffers(&socket, 512 * 1024);
     log_line(&format!("start {}", addr));
     // Local readiness responds only when requested; it does not probe the Internet.
-    let health = UdpSocket::bind((LISTEN_IP, HEALTH_PORT)).map_err(|e| e.to_string())?;
+    let health = UdpSocket::bind((listen_ip, HEALTH_PORT)).map_err(|e| e.to_string())?;
     thread::spawn(move || {
         let mut bytes = [0u8; 512];
         while let Ok((n, peer)) = health.recv_from(&mut bytes) {
-            if question_name(&bytes[..n]).as_deref() == Some(HEALTH_NAME)
-                && let Some(reply) =
-                    crate::net::client::address_response(&bytes[..n], &[Ipv4Addr::LOCALHOST])
+            if question_name(&bytes[..n]).is_some_and(|name| name.eq_ignore_ascii_case(HEALTH_NAME))
             {
-                let _ = health.send_to(&reply, peer);
+                if let Some(reply) =
+                    crate::net::client::address_response(&bytes[..n], &[Ipv4Addr::LOCALHOST])
+                {
+                    let _ = health.send_to(&reply, peer);
+                }
             }
         }
     });
@@ -743,6 +1005,12 @@ type Pins = Arc<Vec<(String, Ipv4Addr)>>;
 
 static PIN_CACHE: Mutex<Option<(Instant, Pins)>> = Mutex::new(None);
 
+/// Clears the in-memory pin cache so freshly rotated pins are served immediately.
+pub fn invalidate_pin_cache() {
+    let mut cache = PIN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = None;
+}
+
 /// Verified addresses for Agent hosts: the current `hosts` pin (it may have
 /// been replaced after a failed health check), else the rank leader.
 /// A raw DoH answer is never verified: providers can return dead proxies
@@ -750,10 +1018,10 @@ static PIN_CACHE: Mutex<Option<(Instant, Pins)>> = Mutex::new(None);
 /// (#56) the relay answer is the only one clients see.
 fn verified_pins() -> Pins {
     let mut cache = PIN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((loaded, pins)) = cache.as_ref()
-        && loaded.elapsed() < PIN_REFRESH
-    {
-        return pins.clone();
+    if let Some((loaded, pins)) = cache.as_ref() {
+        if loaded.elapsed() < PIN_REFRESH {
+            return pins.clone();
+        }
     }
     let pins = Arc::new(merge_pins(
         super::hosts::owned_entries().unwrap_or_default(),
@@ -795,6 +1063,15 @@ fn answered_locally(qtype: Option<u16>) -> bool {
 }
 
 fn relay(query: &[u8], policy: RoutePolicy) -> Option<Vec<u8>> {
+    // Answer HEALTH_NAME on the primary DNS port 53 as well as HEALTH_PORT so setup
+    // and diagnostics can distinguish WFP/firewall blocking ag_dns:53 from DoH failures (#76).
+    if question_name(query).is_some_and(|name| name.eq_ignore_ascii_case(HEALTH_NAME)) {
+        return if question_type(query) == Some(1) {
+            crate::net::client::address_response(query, &[Ipv4Addr::LOCALHOST])
+        } else {
+            Some(nodata_response(query))
+        };
+    }
     #[cfg(target_os = "linux")]
     if !super::linux_dns::is_target(&question_name(query)?) {
         return Some(
@@ -816,7 +1093,7 @@ fn relay(query: &[u8], policy: RoutePolicy) -> Option<Vec<u8>> {
 
     let if_index = match policy {
         RoutePolicy::Physical => load_if_index(),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         RoutePolicy::System => 0,
     };
     match resolvers::resolve_best(query, if_index) {
@@ -856,12 +1133,12 @@ fn start_tcp_listener(addr: &str) -> Result<(), String> {
                 if query.len() < 12 || stream.read_exact(&mut query).is_err() {
                     continue;
                 }
-                if let Some(reply) = relay(&query, RoutePolicy::Physical)
-                    && let Ok(length) = u16::try_from(reply.len())
-                {
-                    let _ = stream
-                        .write_all(&length.to_be_bytes())
-                        .and_then(|_| stream.write_all(&reply));
+                if let Some(reply) = relay(&query, RoutePolicy::Physical) {
+                    if let Ok(length) = u16::try_from(reply.len()) {
+                        let _ = stream
+                            .write_all(&length.to_be_bytes())
+                            .and_then(|_| stream.write_all(&reply));
+                    }
                 }
             }
         });
@@ -875,8 +1152,8 @@ fn start_tcp_listener(addr: &str) -> Result<(), String> {
 }
 
 pub fn log_event(msg: &str) {
+    let _ = super::config::ensure_directory();
     let dir = super::config::directory();
-    let _ = fs::create_dir_all(&dir);
     let path = dir.join("network-events.log");
     if fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
         let _ = fs::rename(&path, dir.join("network-events.previous.log"));
@@ -925,72 +1202,6 @@ fn probe_local_dns() -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn state_dir_prefers_new_after_merging_legacy_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let current = dir.path().join("new");
-        let legacy = dir.path().join("old");
-        fs::create_dir_all(&legacy).unwrap();
-        fs::write(legacy.join("proxy_rank.conf"), b"first").unwrap();
-        fs::write(legacy.join("ag_dns"), b"binary").unwrap();
-        // Так делает log_dir: один раз дополняет новое старым, затем выбирает.
-        crate::system::legacy::adopt_state(&legacy, &current).unwrap();
-        assert_eq!(choose_state_dir(&current, &legacy), current);
-        assert_eq!(fs::read(current.join("proxy_rank.conf")).unwrap(), b"first");
-        assert!(!current.join("ag_dns").exists());
-
-        // Перенос идемпотентен: новое состояние не перетирается старым.
-        fs::write(current.join("proxy_rank.conf"), b"newer").unwrap();
-        crate::system::legacy::adopt_state(&legacy, &current).unwrap();
-        assert_eq!(fs::read(current.join("proxy_rank.conf")).unwrap(), b"newer");
-        assert!(legacy.join("proxy_rank.conf").exists(), "исходник удалён");
-    }
-
-    #[test]
-    fn state_dir_merges_missing_legacy_files_into_an_existing_directory() {
-        // Тот случай, на котором спотыкается подбор маршрутов: новый каталог
-        // уже есть (в нём есть iface.conf), а рейтинг остался в старом.
-        let dir = tempfile::tempdir().unwrap();
-        let current = dir.path().join("new");
-        let legacy = dir.path().join("old");
-        fs::create_dir_all(&current).unwrap();
-        fs::create_dir_all(&legacy).unwrap();
-        fs::write(current.join("iface.conf"), b"2").unwrap();
-        fs::write(legacy.join("proxy_rank.conf"), b"ranked").unwrap();
-        fs::write(legacy.join("linux-dns.json"), b"{\"dns\":1}").unwrap();
-        crate::system::legacy::adopt_state(&legacy, &current).unwrap();
-
-        assert_eq!(choose_state_dir(&current, &legacy), current);
-        assert_eq!(
-            fs::read(current.join("proxy_rank.conf")).unwrap(),
-            b"ranked"
-        );
-        assert_eq!(
-            fs::read(current.join("linux-dns.json")).unwrap(),
-            b"{\"dns\":1}"
-        );
-        assert_eq!(fs::read(current.join("iface.conf")).unwrap(), b"2");
-    }
-
-    #[test]
-    fn state_dir_reads_legacy_when_the_new_one_cannot_be_created() {
-        let dir = tempfile::tempdir().unwrap();
-        let legacy = dir.path().join("old");
-        fs::create_dir_all(&legacy).unwrap();
-        fs::write(legacy.join("iface.conf"), b"2").unwrap();
-        // Новый «каталог» занят файлом — создать каталог нельзя, читаем старый.
-        let blocked = dir.path().join("new");
-        fs::write(&blocked, b"not a directory").unwrap();
-        assert_eq!(choose_state_dir(&blocked, &legacy), legacy);
-
-        // И там и там пусто — ждём новый, как до первого включения.
-        let absent = dir.path().join("fresh");
-        assert_eq!(
-            choose_state_dir(&absent, &dir.path().join("no-legacy")),
-            absent
-        );
-    }
 
     #[test]
     fn agent_hosts_get_verified_pins_and_other_queries_fall_through() {
@@ -1068,7 +1279,7 @@ mod tests {
                     std::ptr::null_mut(),
                     0,
                 );
-            };
+            }
         }
         receiver.try_recv().unwrap();
         assert!(matches!(
@@ -1080,18 +1291,18 @@ mod tests {
     #[test]
     fn startup_and_gateway_changes_restore_routes_once_per_connection() {
         let mut refresh = NetworkRefresh::default();
-        let ethernet = (7, "192.0.2.1".parse().unwrap());
-        let wifi = (9, "198.51.100.1".parse().unwrap());
-        let changed_gateway = (9, "198.51.100.254".parse().unwrap());
+        let ethernet = Some((7, "192.0.2.1".parse().unwrap()));
+        let wifi = Some((9, "198.51.100.1".parse().unwrap()));
+        let changed_gateway = Some((9, "198.51.100.254".parse().unwrap()));
         let mut applied = Vec::new();
         for connection in [
             None,
-            Some(ethernet),
-            Some(ethernet),
-            Some(wifi),
-            Some(changed_gateway),
+            ethernet,
+            ethernet,
+            wifi,
+            changed_gateway,
             None,
-            Some(changed_gateway),
+            changed_gateway,
         ] {
             refresh
                 .update(connection, |interface, gateway| {
@@ -1100,7 +1311,15 @@ mod tests {
                 })
                 .unwrap();
         }
-        assert_eq!(applied, [ethernet, wifi, changed_gateway, changed_gateway]);
+        assert_eq!(
+            applied,
+            [
+                ethernet.unwrap(),
+                wifi.unwrap(),
+                changed_gateway.unwrap(),
+                changed_gateway.unwrap()
+            ]
+        );
     }
 
     #[test]
@@ -1219,5 +1438,140 @@ mod tests {
         }
         assert!(!answered_locally(Some(1)));
         assert!(!answered_locally(None));
+    }
+
+    #[test]
+    fn health_name_is_answered_locally_on_primary_dns_port() {
+        let query = crate::net::client::build_query(HEALTH_NAME, 0x7653);
+        let reply = relay(&query, RoutePolicy::Physical).unwrap();
+        assert!(crate::net::client::response_matches(&query, &reply));
+        assert!(crate::net::client::is_successful_response(&reply));
+        assert_eq!(
+            crate::net::client::answer_addrs(&reply),
+            vec![std::net::IpAddr::V4(Ipv4Addr::LOCALHOST)]
+        );
+
+        let mixed = crate::net::client::build_query("Antigravity-Relay-Health.INVALID", 0x7654);
+        let reply = relay(&mixed, RoutePolicy::Physical).unwrap();
+        assert_eq!(
+            crate::net::client::answer_addrs(&reply),
+            vec![std::net::IpAddr::V4(Ipv4Addr::LOCALHOST)]
+        );
+
+        let mut aaaa = crate::net::client::build_query(HEALTH_NAME, 0x7655);
+        let at = aaaa.len() - 4;
+        aaaa[at..at + 2].copy_from_slice(&28u16.to_be_bytes());
+        let reply = relay(&aaaa, RoutePolicy::Physical).unwrap();
+        assert!(crate::net::client::is_successful_response(&reply));
+        assert!(crate::net::client::answer_addrs(&reply).is_empty());
+    }
+
+    #[test]
+    fn dynamic_loopback_pool_validates_config_and_selects_next_free_ip() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("listen.conf");
+        assert_eq!(read_listen_ip_from(&conf), None);
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            fs::write(&conf, "127.0.0.54\n").unwrap();
+            assert_eq!(
+                read_listen_ip_from(&conf),
+                Some(Ipv4Addr::new(127, 0, 0, 54))
+            );
+            fs::write(&conf, "127.0.0.59\n").unwrap();
+            assert_eq!(
+                read_listen_ip_from(&conf),
+                Some(Ipv4Addr::new(127, 0, 0, 59))
+            );
+        }
+        // Disallowed/external IPs must never be accepted from listen.conf.
+        for bad in [
+            "8.8.8.8",
+            "127.0.0.60",
+            "127.65.71.1",
+            "0.0.0.0",
+            "not-an-ip",
+        ] {
+            fs::write(&conf, bad).unwrap();
+            assert_eq!(
+                read_listen_ip_from(&conf),
+                None,
+                "unexpectedly accepted {bad}"
+            );
+        }
+
+        let pool = [
+            Ipv4Addr::new(127, 0, 0, 53),
+            Ipv4Addr::new(127, 0, 0, 54),
+            Ipv4Addr::new(127, 0, 0, 55),
+        ];
+        // When default 127.0.0.53 is occupied by a foreign specific-IP binder, pick 127.0.0.54.
+        assert_eq!(
+            select_listen_ip_from(&pool, None, |ip| ip != Ipv4Addr::new(127, 0, 0, 53)),
+            Some(Ipv4Addr::new(127, 0, 0, 54))
+        );
+        // When our own service is already running on 127.0.0.53, keep it without hopping.
+        assert_eq!(
+            select_listen_ip_from(&pool, Some(Ipv4Addr::new(127, 0, 0, 53)), |_| false),
+            Some(Ipv4Addr::new(127, 0, 0, 53))
+        );
+        // When all pool IPs are blocked (e.g. wildcard 0.0.0.0:53), return None.
+        assert_eq!(select_listen_ip_from(&pool, None, |_| false), None);
+
+        assert!(is_relay_listen_ip("127.0.0.53"));
+        assert!(is_relay_listen_ip("127.0.0.59"));
+        assert!(is_relay_listen_ip("127.0.0.1"));
+        assert!(!is_relay_listen_ip("127.65.71.1"));
+        assert!(!is_relay_listen_ip("37.230.192.51"));
+    }
+
+    #[test]
+    fn system_refresh_wakes_periodically_even_when_route_notifications_are_subscribed() {
+        let poll = Duration::from_secs(30);
+        let health = PIN_HEALTH_INTERVAL;
+        // Right after a healthy check, subscribed waits for the full health interval (not forever).
+        let wait = next_system_refresh_delay(false, true, 0, Duration::ZERO, poll, health);
+        assert_eq!(wait, health);
+        // Halfway through the health interval, waits only the remaining time.
+        let half =
+            next_system_refresh_delay(false, true, 0, Duration::from_secs(100), poll, health);
+        assert_eq!(half, Duration::from_secs(140));
+        // When health check is already due, wakes promptly (1s floor, never spins at 0).
+        let due = next_system_refresh_delay(false, true, 0, health, poll, health);
+        assert_eq!(due, Duration::from_secs(1));
+        // On retry, uses exponential backoff regardless of subscription.
+        assert_eq!(
+            next_system_refresh_delay(true, true, 2, Duration::ZERO, poll, health),
+            Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn log_fatal_rotates_to_old_at_size_limit_and_stays_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("dns_relay.log");
+        let old = dir.path().join("dns_relay.log.old");
+        let limit = 128u64;
+
+        // Write 4 entries (~49 bytes each): entries 0..3 exceed 128 bytes so entry 3 triggers rotation.
+        for i in 0..4 {
+            log_fatal_to(&log, &format!("first-batch-entry-{i:02}-payload"), limit);
+        }
+        assert!(old.is_file(), "expected rotated dns_relay.log.old to exist");
+        assert!(fs::metadata(&log).unwrap().len() < limit);
+        let first_old = fs::read_to_string(&old).unwrap();
+        assert!(first_old.contains("first-batch-entry-00"), "{first_old}");
+        let active_log = fs::read_to_string(&log).unwrap();
+        assert!(active_log.contains("first-batch-entry-03"), "{active_log}");
+
+        // Second rotation cleanly replaces dns_relay.log.old (important on Windows).
+        for i in 0..4 {
+            log_fatal_to(&log, &format!("second-batch-entry-{i:02}-payload"), limit);
+        }
+        assert!(old.is_file());
+        assert!(fs::metadata(&log).unwrap().len() < limit);
+        let second_old = fs::read_to_string(&old).unwrap();
+        assert!(second_old.contains("second-batch-entry-"), "{second_old}");
     }
 }

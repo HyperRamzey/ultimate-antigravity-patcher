@@ -5,7 +5,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 pub const PROBE_BUDGET: Duration = Duration::from_millis(4500);
-const HTTP_HEADER_LIMIT: usize = 16 * 1024;
+pub const PROBE_RETRY_BUDGET: Duration = Duration::from_millis(8000);
+const HTTP_HEADER_LIMIT: usize = 64 * 1024;
 #[cfg(windows)]
 const BROWSER_HEADER_LIMIT: usize = 64 * 1024;
 
@@ -29,6 +30,7 @@ fn probe_with_connector(
         deadline,
         connector,
         HTTP_HEADER_LIMIT,
+        b"\r\n",
     )?;
     let status = parse_http_status(&header)?;
     if status < 500 {
@@ -53,6 +55,7 @@ pub(super) fn probe_browser_connected(
         deadline,
         &connector,
         BROWSER_HEADER_LIMIT,
+        b"\r\n\r\n",
     )?;
     let status = parse_http_status(&header)?;
     if !(200..400).contains(&status) {
@@ -126,6 +129,7 @@ fn probe_response(
     deadline: Instant,
     connector: &TlsConnector,
     header_limit: usize,
+    terminator: &[u8],
 ) -> Result<Vec<u8>, String> {
     if Instant::now() >= deadline {
         return Err("TLS: общий срок проверки истёк".into());
@@ -165,6 +169,7 @@ fn probe_response(
     // Incremental parsing also enforces the total deadline for a trickling peer.
     let mut header = Vec::new();
     let mut buffer = [0u8; 1024];
+    let overlap = terminator.len().saturating_sub(1);
     while header.len() < header_limit {
         if Instant::now() >= deadline {
             return Err("HTTP header: timeout".into());
@@ -173,10 +178,10 @@ fn probe_response(
         match tls.read(&mut buffer[..remaining]) {
             Ok(0) => return Err("HTTP header: EOF".into()),
             Ok(bytes) => {
-                let start = header.len().saturating_sub(3);
+                let start = header.len().saturating_sub(overlap);
                 header.extend_from_slice(&buffer[..bytes]);
-                if let Some(end) = memchr::memmem::find(&header[start..], b"\r\n\r\n") {
-                    header.truncate(start + end + 4);
+                if let Some(end) = memchr::memmem::find(&header[start..], terminator) {
+                    header.truncate(start + end + terminator.len());
                     return Ok(header);
                 }
             }
@@ -187,10 +192,44 @@ fn probe_response(
     Err(format!("HTTP header exceeds {} KiB", header_limit / 1024))
 }
 
-pub fn probe_ip(addr: SocketAddr, host: &str) -> Result<u128, String> {
+/// Returns whether `error` indicates a transient TLS or HTTP timeout after TCP
+/// connectivity was established (slow/VPN link jitter), worth one adaptive retry
+/// with a longer budget. Permanent errors (certificate verification failures,
+/// TLS alerts/resets, HTTP 5xx, or dead TCP connect timeouts) are NOT retried.
+fn is_transient_tls_timeout(error: &str) -> bool {
+    error.starts_with("TLS: общий срок проверки истёк")
+        || error == "HTTP write: timeout"
+        || error == "HTTP header: timeout"
+}
+
+fn is_diagnostic_tls_timeout(error: &str) -> bool {
+    is_transient_tls_timeout(error) || error.starts_with("TCP/TLS/HTTP: общий срок проверки истёк")
+}
+
+fn probe_ip_with_retry<F>(
+    initial_budget: Duration,
+    retry_budget: Duration,
+    mut attempt: F,
+) -> Result<u128, String>
+where
+    F: FnMut(Instant) -> Result<u16, String>,
+{
     let start = Instant::now();
-    probe_address(addr, host, start + PROBE_BUDGET)?;
-    Ok(start.elapsed().as_millis().max(1))
+    match attempt(start + initial_budget) {
+        Ok(_) => Ok(start.elapsed().as_millis().max(1)),
+        Err(error) if is_transient_tls_timeout(&error) => {
+            let retry_start = Instant::now();
+            attempt(retry_start + retry_budget)?;
+            Ok(start.elapsed().as_millis().max(1))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub fn probe_ip(addr: SocketAddr, host: &str) -> Result<u128, String> {
+    probe_ip_with_retry(PROBE_BUDGET, PROBE_RETRY_BUDGET, |deadline| {
+        probe_address(addr, host, deadline)
+    })
 }
 
 fn probe_address(addr: SocketAddr, host: &str, deadline: Instant) -> Result<u16, String> {
@@ -286,7 +325,7 @@ fn parse_http_status(header: &[u8]) -> Result<u16, String> {
         .ok_or_else(|| "HTTP: invalid final status".into())
 }
 
-const DIAGNOSTIC_BUDGET: Duration = Duration::from_secs(4);
+const DIAGNOSTIC_BUDGET: Duration = PROBE_BUDGET;
 
 pub fn probe_host(host: &str) -> ConnReport {
     probe_hosts(&[host]).remove(0)
@@ -297,9 +336,10 @@ pub fn probe_all() -> Vec<ConnReport> {
 }
 
 fn probe_hosts(hosts: &[&str]) -> Vec<ConnReport> {
-    probe_hosts_with(
+    probe_hosts_adaptive(
         hosts,
         DIAGNOSTIC_BUDGET,
+        PROBE_RETRY_BUDGET,
         |host| {
             (host, 443)
                 .to_socket_addrs()
@@ -308,6 +348,61 @@ fn probe_hosts(hosts: &[&str]) -> Vec<ConnReport> {
         },
         probe_address,
     )
+}
+
+/// Runs diagnostic probes in parallel within `initial_budget`, then performs at
+/// most one adaptive retry with `retry_budget` ONLY for hosts that resolved DNS
+/// cleanly but hit a transient TLS/HTTP timeout (#105, #89, #23).
+fn probe_hosts_adaptive<R, P>(
+    hosts: &[&str],
+    initial_budget: Duration,
+    retry_budget: Duration,
+    resolve: R,
+    probe: P,
+) -> Vec<ConnReport>
+where
+    R: Fn(&str) -> Result<Vec<SocketAddr>, String> + Send + Sync + 'static,
+    P: Fn(SocketAddr, &str, Instant) -> Result<u16, String> + Send + Sync + 'static,
+{
+    let resolve = Arc::new(resolve);
+    let probe = Arc::new(probe);
+    let mut reports = probe_hosts_with(
+        hosts,
+        initial_budget,
+        {
+            let resolve = Arc::clone(&resolve);
+            move |host| resolve(host)
+        },
+        {
+            let probe = Arc::clone(&probe);
+            move |addr, host, deadline| probe(addr, host, deadline)
+        },
+    );
+    let retry_indices: Vec<usize> = reports
+        .iter()
+        .enumerate()
+        .filter_map(|(index, report)| {
+            let transient = report
+                .error
+                .as_deref()
+                .is_some_and(is_diagnostic_tls_timeout);
+            (transient && !report.resolved.is_empty()).then_some(index)
+        })
+        .collect();
+    if retry_indices.is_empty() {
+        return reports;
+    }
+    let retry_hosts: Vec<&str> = retry_indices.iter().map(|&idx| hosts[idx]).collect();
+    let retried = probe_hosts_with(
+        &retry_hosts,
+        retry_budget,
+        move |host| resolve(host),
+        move |addr, host, deadline| probe(addr, host, deadline),
+    );
+    for (idx, report) in retry_indices.into_iter().zip(retried) {
+        reports[idx] = report;
+    }
+    reports
 }
 
 fn probe_until(
@@ -674,7 +769,9 @@ pub(crate) mod tests {
                 if tls.write_all(chunk).and_then(|_| tls.flush()).is_err() {
                     break;
                 }
-                std::thread::sleep(delay);
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
             }
         });
         (addr, handle)
@@ -712,7 +809,7 @@ pub(crate) mod tests {
         );
         server.join().unwrap();
         let (addr, server) = self::server(
-            b"HTTP/1.1 200 OK\r\nLong: header-value\r\n\r\n".to_vec(),
+            b"HTTP/1.1 200 OK-Slow-Trickling-Status-Line\r\nLong: header-value\r\n\r\n".to_vec(),
             Duration::from_millis(70),
         );
         let start = Instant::now();
@@ -744,5 +841,139 @@ pub(crate) mod tests {
         ] {
             assert!(parse_http_status(header.as_bytes()).is_err(), "{header}");
         }
+    }
+
+    #[test]
+    fn adaptive_tls_retry_retries_once_on_transient_timeout_and_skips_permanent_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1) Transient TLS timeout succeeds on the single adaptive retry with a larger budget.
+        let mut attempts = 0usize;
+        let mut budgets = Vec::new();
+        let ms = probe_ip_with_retry(
+            Duration::from_millis(45),
+            Duration::from_millis(80),
+            |deadline| {
+                attempts += 1;
+                budgets.push(deadline.saturating_duration_since(Instant::now()));
+                if attempts == 1 {
+                    Err("TLS: общий срок проверки истёк".into())
+                } else {
+                    Ok(200)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert!(ms >= 1);
+        assert!(budgets[1] > budgets[0]);
+
+        // 2) Permanent errors (cert error, HTTP 502, dead TCP timeout) do NOT retry.
+        for permanent in [
+            "TLS/certificate: certificate verify failed",
+            "HTTP 502",
+            "TCP: connection timed out",
+        ] {
+            let mut calls = 0usize;
+            let err =
+                probe_ip_with_retry(Duration::from_millis(45), Duration::from_millis(80), |_| {
+                    calls += 1;
+                    Err(permanent.into())
+                })
+                .unwrap_err();
+            assert_eq!(calls, 1, "should not retry permanent error: {permanent}");
+            assert_eq!(err, permanent);
+        }
+
+        // 3) Second consecutive timeout stops after 2 attempts total (never loops).
+        let mut calls = 0usize;
+        assert!(
+            probe_ip_with_retry(Duration::from_millis(20), Duration::from_millis(40), |_| {
+                calls += 1;
+                Err("HTTP header: timeout".into())
+            })
+            .is_err()
+        );
+        assert_eq!(calls, 2);
+
+        // 4) Diagnostic adaptive retry retries ONLY hosts that resolved DNS and hit TLS timeout.
+        let fast_calls = Arc::new(AtomicUsize::new(0));
+        let slow_calls = Arc::new(AtomicUsize::new(0));
+        let cert_calls = Arc::new(AtomicUsize::new(0));
+        let f_c = Arc::clone(&fast_calls);
+        let s_c = Arc::clone(&slow_calls);
+        let c_c = Arc::clone(&cert_calls);
+        let reports = probe_hosts_adaptive(
+            &["fast.invalid", "jitter.invalid", "badcert.invalid"],
+            Duration::from_millis(60),
+            Duration::from_millis(200),
+            |_| Ok(vec!["192.0.2.1:443".parse().unwrap()]),
+            move |_, host, _| match host {
+                "fast.invalid" => {
+                    f_c.fetch_add(1, Ordering::SeqCst);
+                    Ok(200)
+                }
+                "jitter.invalid" => {
+                    let n = s_c.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        Err("TLS: общий срок проверки истёк".into())
+                    } else {
+                        Ok(401)
+                    }
+                }
+                _ => {
+                    c_c.fetch_add(1, Ordering::SeqCst);
+                    Err("TLS/certificate: untrusted".into())
+                }
+            },
+        );
+        assert_eq!(fast_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(slow_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(cert_calls.load(Ordering::SeqCst), 1);
+        assert!(reports[0].error.is_none());
+        assert_eq!(reports[1].http_status, Some(401));
+        assert!(reports[1].error.is_none());
+        assert!(reports[2].error.as_deref().unwrap().contains("untrusted"));
+    }
+
+    #[test]
+    fn probe_succeeds_with_large_gemini_csp_headers_over_28_kib() {
+        let cert = native_tls::Certificate::from_der(&identity().0).unwrap();
+        let trusted = TlsConnector::builder()
+            .add_root_certificate(cert)
+            .build()
+            .unwrap();
+
+        // Simulate gemini.google.com returning >28 KiB of Content-Security-Policy headers.
+        let mut reply = b"HTTP/1.1 200 OK\r\nContent-Security-Policy: ".to_vec();
+        reply.extend(std::iter::repeat_n(b'a', 30 * 1024));
+        reply.extend_from_slice(b"\r\nX-Extra: ok\r\n\r\n");
+        assert!(reply.len() > 28 * 1024);
+
+        let (addr, server) = self::server(reply.clone(), Duration::ZERO);
+        let status = probe_with_connector(
+            TcpStream::connect(addr).unwrap(),
+            "localhost",
+            Instant::now() + Duration::from_secs(3),
+            &trusted,
+        )
+        .expect("probe_with_connector should stop after the status line and ignore >28 KiB CSP");
+        assert_eq!(status, 200);
+        server.join().unwrap();
+
+        // Even full-header reading (used by browser probes) handles >28 KiB up to 64 KiB.
+        let (addr, server) = self::server(reply, Duration::ZERO);
+        let full = probe_response(
+            TcpStream::connect(addr).unwrap(),
+            "localhost",
+            "GET /",
+            Instant::now() + Duration::from_secs(3),
+            &trusted,
+            HTTP_HEADER_LIMIT,
+            b"\r\n\r\n",
+        )
+        .expect("64 KiB header limit should accept >28 KiB headers");
+        assert_eq!(parse_http_status(&full).unwrap(), 200);
+        server.join().unwrap();
     }
 }

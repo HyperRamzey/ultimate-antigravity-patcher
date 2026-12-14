@@ -228,6 +228,10 @@ jobs:
           name: release-candidate
           path: dist
 
+      - name: Verify downloaded release checksums
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS.txt
+
       - name: Create Release
         uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
@@ -240,6 +244,8 @@ jobs:
             dist/unlock_and_restore.ps1
             dist/unlock_and_restore.sh
             dist/install.sh
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
           body_path: docs/releases/${{ github.ref_name }}.md
           draft: true
           generate_release_notes: false

@@ -103,7 +103,7 @@ pub(super) const CLI_NAMES: [&str; 6] = [
     "antigravity",
 ];
 
-fn same_target_path(left: &Path, right: &Path) -> bool {
+pub(crate) fn same_target_path(left: &Path, right: &Path) -> bool {
     #[cfg(windows)]
     return left
         .to_string_lossy()
@@ -334,66 +334,7 @@ fn find_installations_with(saved: Vec<PathBuf>) -> Vec<(PathBuf, DiscoverySource
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let candidates = [
-            "/opt/antigravity",
-            "/opt/Antigravity",
-            "/opt/antigravity-ide",
-            "/opt/Antigravity IDE",
-            "/opt/antigravity-cli",
-            "/opt/Antigravity CLI",
-            "/usr/lib/antigravity",
-            "/usr/lib/antigravity-ide",
-            "/usr/lib/antigravity-cli",
-            "/usr/share/antigravity",
-            "/usr/share/antigravity-ide",
-            "/usr/share/antigravity-cli",
-            "~/.local/share/antigravity",
-            "~/.local/share/antigravity-ide",
-            "~/.local/share/antigravity-cli",
-            "~/.config/Antigravity",
-            "~/.config/Antigravity IDE",
-            "~/.config/Antigravity CLI",
-            "~/.gemini/antigravity",
-            "~/.gemini/antigravity-ide",
-            "~/.gemini/antigravity-cli",
-            "~/.agy",
-        ];
-        for c in candidates {
-            let p = expand_env_vars(c);
-            if p.is_dir() && !installs.contains(&p) {
-                installs.push(p);
-            }
-        }
-
-        let ext_roots = [
-            "~/.vscode/extensions",
-            "~/.vscode-insiders/extensions",
-            "~/.cursor/extensions",
-            "~/.windsurf/extensions",
-            "~/.vscodium/extensions",
-        ];
-        for ext_root_str in ext_roots {
-            let ext_dir = expand_env_vars(ext_root_str);
-            if ext_dir.is_dir()
-                && let Ok(entries) = std::fs::read_dir(&ext_dir)
-            {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_lowercase();
-                        if (name.contains("antigravity") || name.starts_with("google.antigravity"))
-                            && !installs.contains(&path)
-                        {
-                            installs.push(path);
-                        }
-                    }
-                }
-            }
-        }
+        collect_linux_installations(&mut installs, expand_env_vars);
     }
 
     let standard_end = installs.len();
@@ -418,6 +359,81 @@ fn find_installations_with(saved: Vec<PathBuf>) -> Vec<(PathBuf, DiscoverySource
             (path, source)
         })
         .collect()
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const LINUX_CANDIDATES: &[&str] = &[
+    "/opt/antigravity",
+    "/opt/Antigravity",
+    "/opt/antigravity-ide",
+    "/opt/Antigravity IDE",
+    "/opt/antigravity-cli",
+    "/opt/Antigravity CLI",
+    "/usr/lib/antigravity",
+    "/usr/lib/antigravity-ide",
+    "/usr/lib/antigravity-cli",
+    "/usr/share/antigravity",
+    "/usr/share/antigravity-ide",
+    "/usr/share/antigravity-cli",
+    "~/.local/share/antigravity",
+    "~/.local/share/antigravity-ide",
+    "~/.local/share/antigravity-cli",
+    "~/.config/Antigravity",
+    "~/.config/Antigravity IDE",
+    "~/.config/Antigravity CLI",
+    "~/.gemini/antigravity",
+    "~/.gemini/antigravity-ide",
+    "~/.gemini/antigravity-cli",
+    "~/.agy",
+    "~/.antigravity-server",
+    "~/.antigravity-server-insiders",
+];
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const LINUX_EXT_ROOTS: &[&str] = &[
+    "~/.vscode/extensions",
+    "~/.vscode-insiders/extensions",
+    "~/.vscode-server/extensions",
+    "~/.vscode-server-insiders/extensions",
+    "~/.cursor/extensions",
+    "~/.windsurf/extensions",
+    "~/.vscodium/extensions",
+];
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn collect_linux_installations(
+    installs: &mut Vec<PathBuf>,
+    mut expand: impl FnMut(&str) -> PathBuf,
+) {
+    for c in LINUX_CANDIDATES {
+        let p = expand(c);
+        if p.is_dir() && !installs.contains(&p) {
+            installs.push(p);
+        }
+    }
+
+    for ext_root_str in LINUX_EXT_ROOTS {
+        let ext_dir = expand(ext_root_str);
+        if ext_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&ext_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let name = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase();
+                        if (name.contains("antigravity") || name.starts_with("google.antigravity"))
+                            && !installs.contains(&path)
+                        {
+                            installs.push(path);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn cli_search_dirs() -> Vec<PathBuf> {
@@ -492,6 +508,7 @@ fn unavailable_cli_search_root(error: &std::io::Error) -> bool {
         std::io::ErrorKind::NotFound
             | std::io::ErrorKind::NotADirectory
             | std::io::ErrorKind::InvalidInput
+            | std::io::ErrorKind::PermissionDenied
     ) {
         return true;
     }
@@ -500,12 +517,19 @@ fn unavailable_cli_search_root(error: &std::io::Error) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{
-            ERROR_BAD_PATHNAME, ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME,
+            ERROR_BAD_NET_NAME, ERROR_BAD_NETPATH, ERROR_BAD_PATHNAME, ERROR_DEV_NOT_EXIST,
+            ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME, ERROR_NOT_READY,
         };
         if error.raw_os_error().is_some_and(|code| {
             matches!(
                 code as u32,
-                ERROR_INVALID_NAME | ERROR_BAD_PATHNAME | ERROR_FILENAME_EXCED_RANGE
+                ERROR_INVALID_NAME
+                    | ERROR_BAD_PATHNAME
+                    | ERROR_FILENAME_EXCED_RANGE
+                    | ERROR_NOT_READY
+                    | ERROR_BAD_NETPATH
+                    | ERROR_DEV_NOT_EXIST
+                    | ERROR_BAD_NET_NAME
             )
         }) {
             return true;
@@ -709,6 +733,64 @@ fn cli_files_in_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
     files
 }
 
+/// Distinct canonical `AgyCli` paths present in `targets`.
+#[allow(dead_code)]
+pub fn cli_paths_in_targets(targets: &[FoundTarget]) -> Vec<PathBuf> {
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for target in targets {
+        if target.kind != TargetKind::AgyCli {
+            continue;
+        }
+        let canonical = std::fs::canonicalize(&target.path).unwrap_or_else(|_| target.path.clone());
+        if !unique
+            .iter()
+            .any(|existing| same_target_path(existing, &canonical))
+        {
+            unique.push(canonical);
+        }
+    }
+    unique
+}
+
+/// Distinct canonical `AgyCli` binaries discoverable on `PATH`.
+#[allow(dead_code)]
+pub fn cli_paths_in_path() -> Vec<PathBuf> {
+    let dirs: Vec<_> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    cli_paths_in_dirs(&dirs)
+}
+
+#[allow(dead_code)]
+fn cli_paths_in_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for path in cli_files_in_dirs(dirs) {
+        if !unique
+            .iter()
+            .any(|existing| same_target_path(existing, &path))
+        {
+            unique.push(path);
+        }
+    }
+    unique
+}
+
+/// Returns all distinct canonical `AgyCli` paths in `targets` when more than
+/// one copy exists, or an empty vector otherwise.
+#[allow(dead_code)]
+pub fn duplicate_cli_targets(targets: &[FoundTarget]) -> Vec<PathBuf> {
+    let unique = cli_paths_in_targets(targets);
+    if unique.len() > 1 { unique } else { Vec::new() }
+}
+
+/// Returns all distinct canonical `AgyCli` binaries in `PATH` when more than
+/// one copy exists, or an empty vector otherwise.
+#[allow(dead_code)]
+pub fn duplicate_cli_in_path() -> Vec<PathBuf> {
+    let unique = cli_paths_in_path();
+    if unique.len() > 1 { unique } else { Vec::new() }
+}
+
 fn native_executable(path: &Path) -> bool {
     use std::io::Read;
     let mut magic = [0u8; 4];
@@ -790,7 +872,7 @@ pub fn find_targets_in_path(root: &Path) -> Vec<FoundTarget> {
     }
 
     if root.is_file() {
-        if !regular_file(root) {
+        if !regular_file(root) || super::install_paths::is_self_binary(root) {
             return targets;
         }
         let name = root
@@ -820,8 +902,12 @@ pub fn find_targets_in_path(root: &Path) -> Vec<FoundTarget> {
                 return targets;
             }
             TargetKind::AgyCli
-        } else {
+        } else if lower.starts_with("language_server")
+            && (lower.ends_with(".exe") || !lower.contains('.'))
+        {
             TargetKind::LanguageServer
+        } else {
+            return targets;
         };
         targets.push(FoundTarget {
             path: root.to_path_buf(),
@@ -1404,17 +1490,93 @@ mod detection_tests {
     }
 
     #[test]
-    fn search_root_tolerance_does_not_hide_access_or_recovery_failures() {
-        for kind in [
-            std::io::ErrorKind::PermissionDenied,
-            std::io::ErrorKind::InvalidData,
-            std::io::ErrorKind::Other,
-        ] {
+    fn search_root_tolerance_skips_permission_and_disconnected_drives_without_hiding_corruption() {
+        assert!(unavailable_cli_search_root(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        #[cfg(windows)]
+        for code in [21i32, 53, 55, 67] {
+            assert!(
+                unavailable_cli_search_root(&std::io::Error::from_raw_os_error(code)),
+                "Windows OS error {code} should be skipped as an unavailable PATH root"
+            );
+        }
+        for kind in [std::io::ErrorKind::InvalidData, std::io::ErrorKind::Other] {
             assert!(
                 !unavailable_cli_search_root(&std::io::Error::from(kind)),
                 "{kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn explicit_file_discovery_rejects_unrelated_executables_and_accepts_language_server() {
+        let root = tempfile::tempdir().unwrap();
+        for rejected in [
+            "notepad.exe",
+            "antigravity-bypass-windows.exe",
+            "random_tool",
+            "notes.txt",
+            "language_server.txt",
+        ] {
+            let path = root.path().join(rejected);
+            std::fs::write(&path, b"MZ00").unwrap();
+            assert!(
+                find_targets_in_path(&path).is_empty(),
+                "unrelated file {rejected} must not be classified as LanguageServer"
+            );
+        }
+        for accepted in [
+            "language_server_windows_x64.exe",
+            "language_server.exe",
+            "language_server_linux_x64",
+            "language_server",
+        ] {
+            let path = root.path().join(accepted);
+            std::fs::write(&path, b"MZ00").unwrap();
+            let targets = find_targets_in_path(&path);
+            assert_eq!(targets.len(), 1, "{accepted}");
+            assert_eq!(targets[0].kind, TargetKind::LanguageServer, "{accepted}");
+        }
+    }
+
+    #[test]
+    fn duplicate_cli_detection_finds_multiple_distinct_copies_in_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let dir_a = root.path().join("bin_a");
+        let dir_b = root.path().join("bin_b");
+        std::fs::create_dir(&dir_a).unwrap();
+        std::fs::create_dir(&dir_b).unwrap();
+        let cli_a = dir_a.join("agy.exe");
+        let cli_b = dir_b.join("agy.exe");
+        std::fs::write(&cli_a, cli_fixture(true, false)).unwrap();
+        std::fs::write(&cli_b, cli_fixture(true, false)).unwrap();
+
+        // Same directory listed twice is deduplicated to 1 path.
+        assert_eq!(cli_paths_in_dirs(&[dir_a.clone(), dir_a.clone()]).len(), 1);
+        // Two distinct copies in separate PATH directories are both reported.
+        assert_eq!(cli_paths_in_dirs(&[dir_a, dir_b]).len(), 2);
+
+        let targets = vec![
+            FoundTarget {
+                path: cli_a.clone(),
+                kind: TargetKind::AgyCli,
+                name: "agy.exe".into(),
+            },
+            FoundTarget {
+                path: cli_a,
+                kind: TargetKind::AgyCli,
+                name: "agy.exe".into(),
+            },
+        ];
+        assert!(duplicate_cli_targets(&targets).is_empty());
+        let mut with_second = targets;
+        with_second.push(FoundTarget {
+            path: cli_b,
+            kind: TargetKind::AgyCli,
+            name: "agy.exe".into(),
+        });
+        assert_eq!(duplicate_cli_targets(&with_second).len(), 2);
     }
 
     #[cfg(any(unix, windows))]
@@ -1735,6 +1897,93 @@ mod detection_tests {
     #[ignore = "set AGY_X64_FIXTURE to a pinned official CLI binary"]
     fn official_x64_cli_fixture_discovery_works_for_file_directory_and_path() {
         assert_official_fixture_discovery("AGY_X64_FIXTURE");
+    }
+
+    #[test]
+    fn linux_discovery_finds_wsl_and_remote_ssh_servers_and_extensions() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+
+        let server_ls = home
+            .join(".antigravity-server")
+            .join("bin/abc123/extensions/antigravity/bin/language_server_linux_x64");
+        let server_insiders_ls = home
+            .join(".antigravity-server-insiders")
+            .join("bin/def456/extensions/antigravity/bin/language_server_linux_x64");
+        let vscode_server_ext =
+            home.join(".vscode-server/extensions/google.google-antigravity-1.14.0");
+        let vscode_server_ls = vscode_server_ext.join("bin/language_server_linux_x64");
+        let vscode_insiders_ext =
+            home.join(".vscode-server-insiders/extensions/google.antigravity-1.14.0");
+        let vscode_insiders_ls = vscode_insiders_ext.join("bin/language_server_linux_x64");
+        let unrelated_ext = home.join(".vscode-server/extensions/ms-python.python-2025.0.0");
+        let unrelated_ls = unrelated_ext.join("bin/language_server_linux_x64");
+
+        for file in [
+            &server_ls,
+            &server_insiders_ls,
+            &vscode_server_ls,
+            &vscode_insiders_ls,
+            &unrelated_ls,
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"\x7fELF").unwrap();
+        }
+
+        let expand = |raw: &str| {
+            if let Some(rest) = raw.strip_prefix("~/") {
+                home.join(rest)
+            } else {
+                root.path().join("sys").join(raw.trim_start_matches('/'))
+            }
+        };
+
+        let mut installs = Vec::new();
+        collect_linux_installations(&mut installs, expand);
+        // Repeated collection must preserve deduplication.
+        collect_linux_installations(&mut installs, expand);
+
+        let expected_roots = [
+            home.join(".antigravity-server"),
+            home.join(".antigravity-server-insiders"),
+            vscode_server_ext,
+            vscode_insiders_ext,
+        ];
+        assert_eq!(installs.len(), expected_roots.len(), "{installs:?}");
+        for expected in &expected_roots {
+            assert!(
+                installs.contains(expected),
+                "missing expected Linux remote root: {}",
+                expected.display()
+            );
+        }
+        assert!(
+            !installs.contains(&unrelated_ext),
+            "unrelated extension must not be discovered"
+        );
+
+        let discovered_targets: Vec<PathBuf> = installs
+            .iter()
+            .flat_map(|inst| find_targets_in_path(inst))
+            .filter(|t| t.kind == TargetKind::LanguageServer)
+            .map(|t| t.path)
+            .collect();
+        for expected_bin in [
+            &server_ls,
+            &server_insiders_ls,
+            &vscode_server_ls,
+            &vscode_insiders_ls,
+        ] {
+            assert!(
+                discovered_targets.contains(expected_bin),
+                "missing language server target: {}",
+                expected_bin.display()
+            );
+        }
+        assert!(
+            !discovered_targets.contains(&unrelated_ls),
+            "unrelated extension binary must not be discovered"
+        );
     }
 
     #[cfg(unix)]
