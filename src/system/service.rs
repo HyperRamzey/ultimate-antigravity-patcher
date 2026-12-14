@@ -196,12 +196,12 @@ mod windows_acl {
     const KF_FLAG_DONT_VERIFY: u32 = 0x0000_4000;
 
     #[link(name = "ole32")]
-    extern "system" {
+    unsafe extern "system" {
         fn CoTaskMemFree(pointer: *const c_void);
     }
 
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
             string_security_descriptor: *const u16,
             string_sd_revision: u32,

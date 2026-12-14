@@ -941,7 +941,7 @@ mod windows_scm {
     }
 
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn OpenSCManagerW(
             machine_name: *const u16,
             database_name: *const u16,

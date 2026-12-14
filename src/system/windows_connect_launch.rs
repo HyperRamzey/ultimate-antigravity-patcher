@@ -39,7 +39,7 @@ mod job_object {
     }
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn CreateJobObjectW(security_attributes: *const c_void, name: *const u16) -> HANDLE;
         fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> i32;
         fn QueryInformationJobObject(
