@@ -22,7 +22,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             binary_name: ultimate-antigravity-patcher.exe
             release_name: ultimate-antigravity-patcher.exe
-          - os: macos-latest
+          - os: macos-15
             target: aarch64-apple-darwin
             binary_name: ultimate-antigravity-patcher
             release_name: ultimate-antigravity-patcher-macos-arm64
