@@ -1294,6 +1294,10 @@ mod tests {
             KNOWN_RU_RELAY_IPS.contains(&"31.31.207.68"),
             "expected 31.31.207.68 in KNOWN_RU_RELAY_IPS"
         );
+        assert!(
+            KNOWN_RU_RELAY_IPS.contains(&"147.45.157.50"),
+            "expected 147.45.157.50 in KNOWN_RU_RELAY_IPS"
+        );
         for &raw in KNOWN_RU_RELAY_IPS {
             let ip: IpAddr = raw.parse().unwrap();
             assert!(
@@ -1309,6 +1313,7 @@ mod tests {
         let poisoned = concat!(
             "# antigravity-proxy-rank 1\n",
             "# ts=1770000000\n",
+            "daily-cloudcode-pa.googleapis.com 147.45.157.50 40\n",
             "daily-cloudcode-pa.googleapis.com 31.31.207.68 42\n",
             "daily-cloudcode-pa.googleapis.com 152.228.98.30 55\n",
             "daily-cloudcode-pa.googleapis.com 45.131.64.204 120\n",

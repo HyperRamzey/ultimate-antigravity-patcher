@@ -91,6 +91,7 @@ pub const GEOHIDE_EU_DOH: &str = "https://eu.geohide.ru/dns-query";
 /// Known Russian / geo-blocked public relay IPs that previously beat EU relays by RTT
 /// (#49, #77, #82, #83, #102). Excluded from ranking and flagged by Auto-Doctor.
 pub const KNOWN_RU_RELAY_IPS: &[&str] = &[
+    "147.45.157.50",
     "31.31.207.68",
     "152.228.98.30",
     "193.233.112.67",
